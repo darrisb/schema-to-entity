@@ -75,6 +75,9 @@ function fakeClient(
     getDrift: fail,
     acceptDrift: fail,
     confirmRename: fail,
+    generateDashboard: fail,
+    queryAggregate: fail,
+    getJson: fail,
   };
   return { client, queries };
 }

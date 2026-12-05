@@ -261,3 +261,54 @@ test("an error without a usable body falls back to the status text", async () =>
     },
   );
 });
+
+test("generateDashboard POSTs the question and returns the dashboard result", async () => {
+  const result = {
+    spec: { title: "Revenue overview", widgets: [] },
+    errors: [],
+    attempts: 1,
+  };
+  const { calls, fetchImpl } = stubFetch(() => jsonResponse(result));
+  const returned = await createClient(fetchImpl).generateDashboard("Revenue by month");
+
+  assert.equal(calls[0].url, "/api/dashboards/generate");
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(calls[0].body as string), { question: "Revenue by month" });
+  assert.deepEqual(returned, result);
+});
+
+test("generateDashboard on 422 throws an ApiError listing the spec errors", async () => {
+  const { calls, fetchImpl } = stubFetch(() =>
+    jsonResponse(
+      {
+        errors: ["w1: unknown entity billing:nope", "spec: title is required"],
+        attempts: 2,
+      },
+      422,
+    ),
+  );
+  await assert.rejects(
+    () => createClient(fetchImpl).generateDashboard("nonsense"),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 422);
+      assert.equal(error.message, "w1: unknown entity billing:nope; spec: title is required");
+      return true;
+    },
+  );
+  assert.equal(calls.length, 1);
+});
+
+test("generateDashboard keeps the error-field message for other failures", async () => {
+  const { fetchImpl } = stubFetch(() => jsonResponse({ error: "LLM chat failed" }, 502));
+  await assert.rejects(
+    () => createClient(fetchImpl).generateDashboard("question"),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 502);
+      assert.equal(error.message, "LLM chat failed");
+      return true;
+    },
+  );
+});
