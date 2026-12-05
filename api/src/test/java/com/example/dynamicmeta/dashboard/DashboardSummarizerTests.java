@@ -18,8 +18,10 @@ import com.example.dynamicmeta.connection.ConnectionStringParser;
 import com.example.dynamicmeta.connection.JdbcConnectionFactory;
 import com.example.dynamicmeta.dashboard.WidgetFacts.Fact;
 import com.example.dynamicmeta.data.DataSourceDefinitions;
+import com.example.dynamicmeta.data.EntityNotFoundException;
 import com.example.dynamicmeta.data.QueryParameterParser;
 import com.example.dynamicmeta.data.SchemaCache;
+import com.example.dynamicmeta.data.SourceNotFoundException;
 import com.example.dynamicmeta.data.SourceRegistry;
 
 import org.h2.jdbcx.JdbcDataSource;
@@ -183,6 +185,27 @@ class DashboardSummarizerTests {
                 new DashboardSpec("Sales overview", List.of(kpi("w1", null)))))
                 .isInstanceOf(WidgetQueryException.class)
                 .hasMessage("Widget query failed");
+    }
+
+    @Test
+    void runtimeWidgetFailuresAlsoBecomeAGenericWidgetQueryException() {
+        for (RuntimeException failure : List.of(
+                new SourceNotFoundException("orders"),
+                new EntityNotFoundException("sales"),
+                new IllegalArgumentException("unknown column naming a table"),
+                new IllegalStateException("related group plan changed"))) {
+            WidgetReader failing = widget -> {
+                throw failure;
+            };
+            DashboardSummarizer summarizer = summarizer(
+                    new FakeClient("{\"w1\":\"There were 2 sales.\"}"), failing);
+
+            assertThatThrownBy(() -> summarizer.summarize(
+                    new DashboardSpec("Sales overview", List.of(kpi("w1", null)))))
+                    .isInstanceOf(WidgetQueryException.class)
+                    .hasMessage("Widget query failed")
+                    .hasCause(failure);
+        }
     }
 
     @Test

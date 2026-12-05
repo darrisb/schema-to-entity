@@ -18,7 +18,9 @@ import com.example.dynamicmeta.dashboard.WidgetFacts.Fact;
  *   <li>within 1% of a fact value (the sign is ignored, so a fact of
  *       {@code -30} backs "fell by 30");</li>
  *   <li>within 1% of a fact value expressed in thousands, millions or
- *       billions, so "$8.4M" or "8.4 million" backs a fact of 8,420,000;</li>
+ *       billions — but only when the text itself carries that scale marker,
+ *       so "$8.4M" or "8.4 million" backs a fact of 8,420,000 while a bare
+ *       "8.42" does not;</li>
  *   <li>equal to a year (1000-9999) or a day of month (1-31) appearing as a
  *       digit group in a fact label, such as 2026 in "Mar 2026" or 15 in
  *       "2026-03-15".</li>
@@ -38,8 +40,15 @@ public final class SummaryNumberCheck {
     private static final Pattern NUMBER = Pattern.compile("[-+]?\\d+(?:,\\d{3})*(?:\\.\\d+)?");
     private static final Pattern LABEL_DIGITS = Pattern.compile("\\d+");
     private static final BigDecimal ONE_PERCENT = new BigDecimal("0.01");
-    /** Decimal shifts a fact value may be expressed by: units, thousands, millions, billions. */
-    private static final int[] EXPRESSION_SHIFTS = {0, 3, 6, 9};
+    /**
+     * A scale marker written right after a figure: {@code 3k}, {@code 8.4M},
+     * {@code 2 billion}. One optional space is allowed; a word character
+     * right after the marker keeps abbreviations out of other words, so
+     * "2m" carries a scale but "2 months" does not.
+     */
+    private static final Pattern SCALE_SUFFIX = Pattern.compile(
+            "^\\s?(?:thousands?|millions?|billions?|[kmb])(?!\\w)",
+            Pattern.CASE_INSENSITIVE);
 
     private SummaryNumberCheck() {
     }
@@ -57,7 +66,8 @@ public final class SummaryNumberCheck {
                 continue;
             }
             BigDecimal number = parse(matcher.group());
-            if (number != null && !isBacked(number, facts, labelYearsAndDays)) {
+            if (number != null && !isBacked(number, scaleShift(text, matcher.end()),
+                    facts, labelYearsAndDays)) {
                 unbacked.add(matcher.group());
             }
         }
@@ -69,20 +79,39 @@ public final class SummaryNumberCheck {
         return unbackedNumbers(text, facts).isEmpty();
     }
 
-    private static boolean isBacked(BigDecimal number, List<Fact> facts,
+    /**
+     * The fact expressed by the shift the text carries: an unscaled figure
+     * compares against fact values as they are, a "k"/"thousand" figure
+     * against values divided by a thousand, "M"/"million" by a million and
+     * "B"/"billion" by a billion.
+     */
+    private static boolean isBacked(BigDecimal number, int shift, List<Fact> facts,
                                     Set<Integer> labelYearsAndDays) {
         for (Fact fact : facts) {
             BigDecimal value = fact.value();
-            if (value == null) {
-                continue;
-            }
-            for (int shift : EXPRESSION_SHIFTS) {
-                if (closeTo(number, value.movePointLeft(shift))) {
-                    return true;
-                }
+            if (value != null && closeTo(number, value.movePointLeft(shift))) {
+                return true;
             }
         }
         return equalsLabelNumber(number, labelYearsAndDays);
+    }
+
+    /**
+     * The decimal shift of the scale marker written right after the figure:
+     * 3 for k or thousand, 6 for M or million, 9 for B or billion, 0 when the
+     * text states no scale and the number stands on its own.
+     */
+    private static int scaleShift(String text, int end) {
+        Matcher marker = SCALE_SUFFIX.matcher(text.substring(end));
+        if (!marker.find()) {
+            return 0;
+        }
+        return switch (Character.toLowerCase(marker.group().trim().charAt(0))) {
+            case 'k', 't' -> 3;
+            case 'm' -> 6;
+            case 'b' -> 9;
+            default -> 0;
+        };
     }
 
     /** Within one percent of the expressed fact value, ignoring the sign. */

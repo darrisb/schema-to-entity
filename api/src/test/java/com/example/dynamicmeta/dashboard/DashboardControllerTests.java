@@ -18,6 +18,7 @@ import com.example.dynamicmeta.data.DataQueryService;
 import com.example.dynamicmeta.data.DataSourceDefinitions;
 import com.example.dynamicmeta.data.QueryParameterParser;
 import com.example.dynamicmeta.data.SchemaCache;
+import com.example.dynamicmeta.data.SourceNotFoundException;
 import com.example.dynamicmeta.data.SourceRegistry;
 import com.example.dynamicmeta.graph.OverlayStore;
 import com.example.dynamicmeta.graph.SchemaGraphBuilder;
@@ -210,15 +211,33 @@ class DashboardControllerTests {
                 .andExpect(jsonPath("$.summaries.w1.facts[0].value").value(2));
     }
 
+    @Test
+    void widgetQueryFailureIsAGenericBadGateway() throws Exception {
+        properties.setDashboardSummariesEnabled(true);
+        WidgetReader failing = widget -> {
+            throw new SourceNotFoundException("orders");
+        };
+        mvc(new FakeClient(List.of("{\"w1\":\"There were 2 sales.\"}")), failing)
+                .perform(post("/api/dashboards/summary")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spec\":" + VALID_SPEC + "}"))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.error").value("Widget query failed"));
+    }
+
     private MockMvc mvc(LlmChatClient client) {
+        DataQueryService dataQueryService = new DataQueryService(registry, cache,
+                new QueryParameterParser(properties), properties);
+        return mvc(client, WidgetReader.through(dataQueryService));
+    }
+
+    private MockMvc mvc(LlmChatClient client, WidgetReader reader) {
         DashboardGenerator generator = new DashboardGenerator(client,
                 new DashboardPrompt(summary, Clock.systemUTC()),
                 new DashboardSpecValidator(cache, new QueryParameterParser(properties)));
-        DataQueryService dataQueryService = new DataQueryService(registry, cache,
-                new QueryParameterParser(properties), properties);
         DashboardSummarizer summarizer = new DashboardSummarizer(
                 new DashboardSpecValidator(cache, new QueryParameterParser(properties)),
-                WidgetReader.through(dataQueryService), client);
+                reader, client);
         return MockMvcBuilders.standaloneSetup(
                 new DashboardController(generator, summarizer, properties)).build();
     }

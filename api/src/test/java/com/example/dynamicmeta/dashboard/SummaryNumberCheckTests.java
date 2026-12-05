@@ -36,6 +36,33 @@ class SummaryNumberCheckTests {
     }
 
     @Test
+    void scalingIsAppliedOnlyToNumbersThatWriteIt() {
+        List<Fact> money = List.of(fact("sum_amount_total", null, "8420000.00"));
+        // the forms that state their scale stay backed
+        assertThat(SummaryNumberCheck.unbackedNumbers("Revenue was 8,420k.", money)).isEmpty();
+        assertThat(SummaryNumberCheck.unbackedNumbers("Revenue was 8.42 million.", money))
+                .isEmpty();
+        // a written scale that does not fit the fact is still rejected
+        assertThat(SummaryNumberCheck.unbackedNumbers("Revenue was 8 billion.", money))
+                .containsExactly("8");
+        // an unscaled number compares against the fact value only, never a
+        // scaled-down reading of it
+        assertThat(SummaryNumberCheck.unbackedNumbers("Revenue was 8.42.", money))
+                .containsExactly("8.42");
+        assertThat(SummaryNumberCheck.unbackedNumbers("Revenue was 8,420.", money))
+                .containsExactly("8,420");
+    }
+
+    @Test
+    void aPlainNumberDoesNotReadAThousandSizedFactAsItsOwn() {
+        List<Fact> counts = List.of(fact("count_total", null, "2000"));
+        assertThat(SummaryNumberCheck.unbackedNumbers("There were 2 sales.", counts))
+                .containsExactly("2");
+        assertThat(SummaryNumberCheck.unbackedNumbers("There were 2 thousand sales.", counts))
+                .isEmpty();
+    }
+
+    @Test
     void percentsMatchPercentPointFacts() {
         List<Fact> facts = List.of(fact("sum_amount_top_share_pct", null, "56.0"),
                 fact("sum_amount_total", null, "8420000.00"));

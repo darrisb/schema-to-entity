@@ -120,7 +120,10 @@ public class DashboardSummarizer {
             List<Map<String, Object>> rows;
             try {
                 rows = reader.rows(widget);
-            } catch (SQLException exception) {
+            } catch (SQLException | RuntimeException exception) {
+                // Schema lookup, parameter parsing, relationship resolution and
+                // the database itself all surface from the reader; every widget
+                // execution failure is one generic 502, never a leaked message.
                 log.warn("Dashboard widget query failed for {}: {}", widget.id(),
                         SecretRedactor.redact(exception.getMessage()));
                 throw new WidgetQueryException("Widget query failed", exception);

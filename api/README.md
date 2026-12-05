@@ -817,7 +817,7 @@ curl -X POST http://localhost:8080/api/dashboards/summary \
   -d '{"spec": {"title": "Revenue by month", "widgets": [ ...the spec from generate... ]}}'
 ```
 
-The server validates the spec with the same validator, runs every widget query itself through the read-only data service (`/api/data/{source}/{entity}/aggregate` for kpis and charts, the row query for tables), and turns each result into facts. One LLM call then writes one short summary per widget **from the facts only** — the model never sees a raw row. A summary that mentions a number no fact backs (within 1% of a fact value, of a fact value expressed in thousands/millions/billions, or a year or day of month appearing in a fact label) is dropped: its `text` comes back `null` while the widget's facts are still returned, so a caller can always show the checked numbers.
+The server validates the spec with the same validator, runs every widget query itself through the read-only data service (`/api/data/{source}/{entity}/aggregate` for kpis and charts, the row query for tables), and turns each result into facts. One LLM call then writes one short summary per widget **from the facts only** — the model never sees a raw row. A summary that mentions a number no fact backs (within 1% of a fact value; within 1% of a fact value divided by a thousand, million or billion **only when the text writes that scale** — `$8.4M` or `8.4 million` for `8,420,000`; or a year or day of month appearing in a fact label) is dropped: its `text` comes back `null` while the widget's facts are still returned, so a caller can always show the checked numbers.
 
 ```json
 {

@@ -30,7 +30,10 @@ public interface WidgetReader {
      * The widget's {@code source:entity} split and run: table widgets page
      * rows (the count is not needed), kpis and charts run the aggregate
      * query. The entity format and the parameters were validated before the
-     * widget reaches a reader, so only the database can still fail here.
+     * widget reaches a reader, but the schema or graph may have changed since:
+     * what fails here — a missing source or entity, a refused related group,
+     * or the database — surfaces as a runtime failure or SQLException, which
+     * the summarizer turns into one generic {@link WidgetQueryException}.
      */
     private static List<Map<String, Object>> read(DataQueryService service,
                                                   DashboardWidget widget) throws SQLException {
