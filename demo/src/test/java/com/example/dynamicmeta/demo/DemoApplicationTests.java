@@ -124,7 +124,7 @@ class DemoApplicationTests {
         assertThat(properties.isDataApiEnabled()).isTrue();
         assertThat(properties.getSources()).containsKey("demo");
         assertThat(sourceRegistry.names())
-                .containsExactlyInAnyOrder("demo", "billing");
+                .containsExactlyInAnyOrder("demo", "billing", "sales", "operations", "accounting");
     }
 
     @Test
