@@ -352,16 +352,19 @@ public final class DataQueryService {
     }
 
     /**
-     * RG-002: a related group needs the graph to find its link. Without the
-     * resolver (graph off) it is refused outright; with it the plan is
-     * resolved and validated here, and the query itself still stops at
+     * RG-002: a related group needs the graph to find its link. While the
+     * graph is off (or no resolver was injected) it is refused outright, and
+     * an injected resolver is never consulted; with both the plan is resolved
+     * and validated here, and the query itself still stops at
      * {@link AggregateBuilder} until related groups gain SQL.
      */
     private void resolveRelatedGroups(String source, EntityModel model, AggregateSpec spec) {
         if (spec.groupBy().stream().noneMatch(group -> group.relatedColumn() != null)) {
             return;
         }
-        RelatedGroupResolver resolver = relatedGroupResolver.get();
+        // Same double guard as expand: graph-enabled must hold on its own, so a
+        // resolver injected into a graph-disabled service is inert.
+        RelatedGroupResolver resolver = graphEnabled ? relatedGroupResolver.get() : null;
         if (resolver == null) {
             throw new IllegalArgumentException(
                     "grouping by a related table needs graph-enabled: true");

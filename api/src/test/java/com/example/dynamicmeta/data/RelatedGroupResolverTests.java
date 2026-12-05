@@ -254,6 +254,36 @@ class RelatedGroupResolverTests {
                 .hasMessage("grouping by a related table needs graph-enabled: true");
     }
 
+    @Test
+    void aggregateIgnoresAnInjectedResolverWhileTheGraphIsDisabled() {
+        SchemaToEntityProperties properties = new SchemaToEntityProperties();
+        DataQueryService service = new DataQueryService(mock(SourceRegistry.class), cache,
+                new QueryParameterParser(properties), properties, () -> null, () -> resolver());
+
+        assertThatThrownBy(() -> service.aggregate("operations", "expenses", Map.of(
+                "group", List.of("department_id->name"),
+                "metric", List.of("count"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("grouping by a related table needs graph-enabled: true");
+
+        verifyNoInteractions(expander);
+    }
+
+    @Test
+    void aggregateResolvesThroughTheResolverOnceTheGraphIsEnabled() {
+        SchemaToEntityProperties properties = new SchemaToEntityProperties();
+        properties.setGraphEnabled(true);
+        DataQueryService service = new DataQueryService(mock(SourceRegistry.class), cache,
+                new QueryParameterParser(properties), properties, () -> null, () -> resolver());
+
+        // The refusal now comes from AggregateBuilder, after the plan resolved.
+        assertThatThrownBy(() -> service.aggregate("operations", "expenses", Map.of(
+                "group", List.of("department_id->name"),
+                "metric", List.of("count"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Grouping by a related table is not supported yet");
+    }
+
     private RelatedGroupResolver resolver() {
         return new RelatedGroupResolver(expander, cache);
     }
