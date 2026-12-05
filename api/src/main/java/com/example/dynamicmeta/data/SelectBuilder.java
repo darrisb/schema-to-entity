@@ -2,6 +2,7 @@ package com.example.dynamicmeta.data;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -177,33 +178,79 @@ public final class SelectBuilder {
                      Map<String, String> contains, Map<String, Boolean> nullChecks,
                      List<QuerySpec.RangeFilter> ranges, List<Object> parameters,
                      String tableAlias) {
+        appendWhere(sql, entity, equals, notEquals, contains, nullChecks, ranges, parameters,
+                tableAlias, List.of());
+    }
+
+    /**
+     * Same clause with the {@code joined} conditions of a related aggregate
+     * filter (RF-003) added last: each names an already-qualified column of a
+     * joined alias, so it reads through the same {@link #condition} vocabulary
+     * as the base filters and binds its value the same way.
+     */
+    void appendWhere(StringBuilder sql, EntityModel entity,
+                     Map<String, Object> equals, Map<String, Object> notEquals,
+                     Map<String, String> contains, Map<String, Boolean> nullChecks,
+                     List<QuerySpec.RangeFilter> ranges, List<Object> parameters,
+                     String tableAlias, List<FilterCondition> joined) {
         String base = tableAlias == null ? "" : tableAlias + ".";
         List<String> clauses = new ArrayList<>();
         for (Map.Entry<String, Object> entry : equals.entrySet()) {
-            clauses.add(base + quote(resolveColumn(entity, entry.getKey())) + " = ?");
-            parameters.add(entry.getValue());
+            clauses.add(condition(base + quote(resolveColumn(entity, entry.getKey())),
+                    "eq", entry.getValue(), parameters));
         }
         for (Map.Entry<String, Object> entry : notEquals.entrySet()) {
-            clauses.add(base + quote(resolveColumn(entity, entry.getKey())) + " <> ?");
-            parameters.add(entry.getValue());
+            clauses.add(condition(base + quote(resolveColumn(entity, entry.getKey())),
+                    "neq", entry.getValue(), parameters));
         }
         for (Map.Entry<String, String> entry : contains.entrySet()) {
-            clauses.add("LOWER(" + base + quote(resolveColumn(entity, entry.getKey())) + ")"
-                    + " LIKE LOWER(?) ESCAPE '" + LIKE_ESCAPE + "'");
-            parameters.add("%" + escapeLike(entry.getValue()) + "%");
+            clauses.add(condition(base + quote(resolveColumn(entity, entry.getKey())),
+                    "contains", entry.getValue(), parameters));
         }
         for (QuerySpec.RangeFilter range : ranges) {
-            clauses.add(base + quote(resolveColumn(entity, range.column())) + " "
-                    + range.operator().sql() + " ?");
-            parameters.add(range.value());
+            clauses.add(condition(base + quote(resolveColumn(entity, range.column())),
+                    range.operator().name().toLowerCase(Locale.ROOT), range.value(), parameters));
         }
         for (Map.Entry<String, Boolean> entry : nullChecks.entrySet()) {
-            clauses.add(base + quote(resolveColumn(entity, entry.getKey()))
-                    + (entry.getValue() ? " IS NULL" : " IS NOT NULL"));
+            clauses.add(condition(base + quote(resolveColumn(entity, entry.getKey())),
+                    "isnull", entry.getValue(), parameters));
+        }
+        for (FilterCondition filter : joined) {
+            clauses.add(condition(filter.reference(), filter.operator(), filter.value(),
+                    parameters));
         }
         if (!clauses.isEmpty()) {
             sql.append(" WHERE ").append(String.join(" AND ", clauses));
         }
+    }
+
+    /**
+     * Renders one filter condition on an already-qualified column reference
+     * and binds its value: {@code eq} {@code =}, {@code neq} {@code <>}, the
+     * four range comparisons, {@code contains} as the case-insensitive
+     * {@code LIKE ... ESCAPE} pattern and {@code isnull} {@code IS NULL} or
+     * {@code IS NOT NULL} (its Boolean picks which; it binds nothing). The
+     * row-query clause above and the joined conditions of related aggregate
+     * filters share this method, so an operator reads identically everywhere.
+     */
+    String condition(String reference, String operator, Object value, List<Object> parameters) {
+        return switch (operator) {
+            case "eq" -> bind(reference + " = ?", value, parameters);
+            case "neq" -> bind(reference + " <> ?", value, parameters);
+            case "gt" -> bind(reference + " > ?", value, parameters);
+            case "gte" -> bind(reference + " >= ?", value, parameters);
+            case "lt" -> bind(reference + " < ?", value, parameters);
+            case "lte" -> bind(reference + " <= ?", value, parameters);
+            case "contains" -> bind("LOWER(" + reference + ") LIKE LOWER(?) ESCAPE '"
+                    + LIKE_ESCAPE + "'", "%" + escapeLike((String) value) + "%", parameters);
+            case "isnull" -> reference + (Boolean.TRUE.equals(value) ? " IS NULL" : " IS NOT NULL");
+            default -> throw new IllegalArgumentException("Unknown filter operator '" + operator + "'");
+        };
+    }
+
+    private static String bind(String clause, Object value, List<Object> parameters) {
+        parameters.add(value);
+        return clause;
     }
 
     private void appendOrderBy(StringBuilder sql, EntityModel entity, QuerySpec query) {
@@ -326,6 +373,15 @@ public final class SelectBuilder {
             escaped.append(c);
         }
         return escaped.toString();
+    }
+
+    /**
+     * One filter condition on a joined table's already-quoted column
+     * reference (for example {@code j1."status"}), carrying the lower-cased
+     * filter operator and the converted value, appended to the WHERE clause by
+     * the overload above.
+     */
+    record FilterCondition(String reference, String operator, Object value) {
     }
 
     private static boolean isNotBlank(String value) {

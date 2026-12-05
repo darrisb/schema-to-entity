@@ -336,8 +336,16 @@ public final class DataQueryService {
         SourceSchema schema = schemaCache.get(source);
         EntityModel model = schema.entity(entity);
         AggregateSpec spec = aggregateParameterParser.parse(model, parameters);
-        requireNoRelatedFilters(spec);
         List<ResolvedGroup> resolved = resolveRelatedGroups(source, model, spec);
+        List<ResolvedFilter> filters = resolveRelatedFilters(source, model, spec);
+        if (!filters.isEmpty()
+                && (filters.stream().anyMatch(filter -> !filter.sameSource())
+                        || resolved.stream().anyMatch(DataQueryService::crossSourceGroup))) {
+            // RF-003 runs same-source filter plans inside the SQL; the target
+            // key lookup, and filters riding along with the two-step group
+            // read, come with the next step.
+            throw new IllegalArgumentException("cross-database filters are not supported yet");
+        }
         List<String> groups = spec.groupBy().stream()
                 .map(AggregateSpec.Group::outputName).toList();
         if (resolved.stream().anyMatch(DataQueryService::crossSourceGroup)) {
@@ -346,8 +354,8 @@ public final class DataQueryService {
         DatabaseType databaseType = databaseType(schema);
         AggregateBuilder builder = new AggregateBuilder(
                 databaseType, schema.catalog(), schema.schema());
-        SqlStatement select = builder.aggregate(model, spec, resolved);
-        List<String> metrics = builder.metricAliases(model, spec, resolved);
+        SqlStatement select = builder.aggregate(model, spec, resolved, filters);
+        List<String> metrics = builder.metricAliases(model, spec, resolved, filters);
 
         try (Connection connection = registry.get(source).getConnection()) {
             List<Map<String, Object>> rows = executeRows(connection, select, spec.limit());
@@ -481,17 +489,28 @@ public final class DataQueryService {
     }
 
     /**
-     * RF-001: a filter may name a column of a linked table and parses into an
-     * unresolved {@link AggregateSpec.RelatedFilter}, and nothing turns one into
-     * a join or a lookup yet, so the request is refused before a group is
-     * resolved or a statement is built — the same refusal
-     * {@link AggregateBuilder} makes for its own callers.
+     * RF-003: every related filter ({@code operator.fk_column->target_column})
+     * becomes a {@link ResolvedFilter} plan through the same graph lookup as a
+     * related group; specs without one resolve empty without touching the
+     * graph. Same-source plans run inside the statement through
+     * {@link AggregateBuilder}; a cross-source plan is refused in
+     * {@link #aggregate} with {@code cross-database filters are not supported
+     * yet} until the step that looks matching target keys up and filters the
+     * base table with IN exists.
      */
-    private static void requireNoRelatedFilters(AggregateSpec spec) {
-        if (!spec.relatedFilters().isEmpty()) {
-            throw new IllegalArgumentException(
-                    "Filtering by a related table is not supported yet");
+    private List<ResolvedFilter> resolveRelatedFilters(String source, EntityModel model,
+                                                       AggregateSpec spec) {
+        if (spec.relatedFilters().isEmpty()) {
+            return List.of();
         }
+        // Same double guard as related groups: graph-enabled must hold on its
+        // own, so a resolver injected into a graph-disabled service is inert.
+        RelatedGroupResolver resolver = graphEnabled ? relatedGroupResolver.get() : null;
+        if (resolver == null) {
+            throw new IllegalArgumentException(
+                    "filtering by a related table needs graph-enabled: true");
+        }
+        return resolver.resolveFilters(source, model, spec);
     }
 
     /**

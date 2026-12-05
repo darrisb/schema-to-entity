@@ -31,9 +31,12 @@ import java.util.Set;
  * joined expression {@code AS} its output name
  * {@code fk_column_target_column[_bucket]}. A two-argument call resolves no
  * links, so it keeps rejecting related groups; cross-source plans are executed
- * in two steps by {@link DataQueryService} and refused here. A spec carrying a
- * related filter — one naming a column of a linked table — is refused here as
- * well, until the step that turns such a filter into a join or a lookup exists.
+ * in two steps by {@link DataQueryService} and refused here. A resolved
+ * same-source {@link ResolvedFilter} (RF-003) becomes a condition on the
+ * joined alias in the WHERE clause — reusing the join of a link column that is
+ * also grouped, otherwise adding its own {@code LEFT JOIN} the same way groups
+ * do — and its value is bound like any other filter. Related filters that
+ * arrive unresolved, and cross-source filter plans, are refused here.
  */
 public final class AggregateBuilder {
 
@@ -62,13 +65,28 @@ public final class AggregateBuilder {
      * groups read the base entity's columns; same-source related groups join
      * the linked table. A cross-source plan is refused with an
      * {@link IllegalStateException} until {@link DataQueryService} runs it in
-     * two steps.
+     * two steps. Without a resolved related-filter plan the spec's related
+     * filters are refused, as nothing has turned one into a join yet.
      */
     public SqlStatement aggregate(EntityModel entity, AggregateSpec spec,
                                   List<ResolvedGroup> resolved) {
+        return aggregate(entity, spec, resolved, List.of());
+    }
+
+    /**
+     * Also applies the spec's related filters, given as same-source
+     * {@link ResolvedFilter} plans: each becomes a condition on the joined
+     * table's alias in the WHERE clause, reusing the join of a link column that
+     * is also grouped and adding its own {@code LEFT JOIN} otherwise, exactly as
+     * groups do. Values are bound parameters. A cross-source filter plan is
+     * refused here for {@link DataQueryService} to run in two steps once
+     * cross-source filtering exists.
+     */
+    public SqlStatement aggregate(EntityModel entity, AggregateSpec spec,
+                                  List<ResolvedGroup> resolved, List<ResolvedFilter> filters) {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(spec, "spec");
-        Plan plan = buildPlan(entity, spec, resolved);
+        Plan plan = buildPlan(entity, spec, resolved, filters);
 
         List<String> selections = new ArrayList<>();
         List<String> groupTerms = new ArrayList<>();
@@ -96,7 +114,8 @@ public final class AggregateBuilder {
             }
         }
         sql.appendWhere(statement, entity, spec.equals(), spec.notEquals(), spec.contains(),
-                spec.nullChecks(), spec.ranges(), parameters, plan.joined() ? "b" : null);
+                spec.nullChecks(), spec.ranges(), parameters, plan.joined() ? "b" : null,
+                plan.filters());
         if (!groupTerms.isEmpty()) {
             statement.append(" GROUP BY ").append(String.join(", ", groupTerms));
         }
@@ -117,7 +136,17 @@ public final class AggregateBuilder {
     /** The metric aliases of a statement built from resolved group plans. */
     public List<String> metricAliases(EntityModel entity, AggregateSpec spec,
                                       List<ResolvedGroup> resolved) {
-        return buildPlan(entity, spec, resolved).metrics().stream()
+        return metricAliases(entity, spec, resolved, List.of());
+    }
+
+    /**
+     * The metric aliases of a statement built from resolved group and filter
+     * plans, so a spec carrying related filters is accepted exactly as
+     * {@link #aggregate(EntityModel, AggregateSpec, List, List)} accepts it.
+     */
+    public List<String> metricAliases(EntityModel entity, AggregateSpec spec,
+                                      List<ResolvedGroup> resolved, List<ResolvedFilter> filters) {
+        return buildPlan(entity, spec, resolved, filters).metrics().stream()
                 .map(ResolvedMetric::alias).toList();
     }
 
@@ -138,16 +167,20 @@ public final class AggregateBuilder {
 
     /**
      * Turns the plans into one build: the group terms (with the base-table
-     * alias once any join exists), the metrics and the joins, with the output
-     * names checked against each other exactly as before.
+     * alias once any join exists), the metrics, the joins the groups and the
+     * same-source related filters need, and the filter conditions on their
+     * aliases, with the output names checked against each other exactly as
+     * before.
      */
-    private Plan buildPlan(EntityModel entity, AggregateSpec spec, List<ResolvedGroup> resolved) {
+    private Plan buildPlan(EntityModel entity, AggregateSpec spec, List<ResolvedGroup> resolved,
+                           List<ResolvedFilter> filters) {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(resolved, "resolved");
-        if (!spec.relatedFilters().isEmpty()) {
-            // RF-001 parses related filters; turning one into a join or a lookup
-            // comes with the step that resolves it.
+        Objects.requireNonNull(filters, "filters");
+        if (!spec.relatedFilters().isEmpty() && filters.isEmpty()) {
+            // RF-001 parses related filters; only a caller that hands the
+            // resolved plans along may run one through here.
             throw new IllegalArgumentException(
                     "Filtering by a related table is not supported yet");
         }
@@ -169,6 +202,29 @@ public final class AggregateBuilder {
             String baseColumn = sql.resolveColumn(entity, plan.group().column());
             joins.computeIfAbsent(baseColumn.toLowerCase(Locale.ROOT), name -> new Join(
                     "j" + (joins.size() + 1), plan.targetEntity(), plan.targetKey(), baseColumn));
+        }
+
+        // RF-003: each same-source related filter reads the alias of its link
+        // column's join — the one a group already opened when the column is
+        // both grouped and filtered — and becomes a condition bound later.
+        List<SelectBuilder.FilterCondition> conditions = new ArrayList<>();
+        for (ResolvedFilter plan : filters) {
+            if (!plan.sameSource()) {
+                throw new IllegalStateException(
+                        "cross-source filters are planned by DataQueryService");
+            }
+            if (plan.targetEntity() == null || plan.targetKey() == null
+                    || plan.targetColumn() == null) {
+                throw new IllegalStateException("Related filter '" + plan.key()
+                        + "' was resolved without its join target");
+            }
+            String baseColumn = sql.resolveColumn(entity, plan.filter().column());
+            Join join = joins.computeIfAbsent(baseColumn.toLowerCase(Locale.ROOT), name ->
+                    new Join("j" + (joins.size() + 1), plan.targetEntity(), plan.targetKey(),
+                            baseColumn));
+            conditions.add(new SelectBuilder.FilterCondition(
+                    join.alias() + "." + sql.quote(plan.targetColumn().name()),
+                    plan.filter().operator(), plan.value()));
         }
 
         String baseAlias = joins.isEmpty() ? "" : "b.";
@@ -197,7 +253,8 @@ public final class AggregateBuilder {
         List<ResolvedMetric> metrics = spec.metrics().stream()
                 .map(metric -> resolveMetric(entity, metric)).toList();
         ensureUniqueOutputNames(groups, metrics);
-        return new Plan(List.copyOf(groups), metrics, List.copyOf(joins.values()), baseAlias);
+        return new Plan(List.copyOf(groups), metrics, List.copyOf(joins.values()),
+                List.copyOf(conditions), baseAlias);
     }
 
     private ResolvedMetric resolveMetric(EntityModel entity, AggregateSpec.Metric metric) {
@@ -321,9 +378,10 @@ public final class AggregateBuilder {
     private record Join(String alias, EntityModel target, ColumnModel key, String baseColumn) {
     }
 
-    /** A fully resolved build: groups and metrics, the joins they need, and the base-column prefix. */
+    /** A fully resolved build: groups and metrics, the joins they need, the related-filter
+     *  conditions on their aliases, and the base-column prefix. */
     private record Plan(List<GroupTerm> groups, List<ResolvedMetric> metrics, List<Join> joins,
-                        String baseAlias) {
+                        List<SelectBuilder.FilterCondition> filters, String baseAlias) {
 
         boolean joined() {
             return !joins.isEmpty();

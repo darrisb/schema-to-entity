@@ -4,6 +4,7 @@ import com.example.dynamicmeta.connection.DatabaseType;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -38,7 +39,8 @@ class AggregateBuilderTests {
 
     private static final EntityModel LINKED_ORDERS = new EntityModel("orders", "table", List.of(
             new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
-            new ColumnModel("order_date", "timestamp", ColumnCategory.TIMESTAMP, false)),
+            new ColumnModel("order_date", "timestamp", ColumnCategory.TIMESTAMP, false),
+            new ColumnModel("status", "varchar(20)", ColumnCategory.TEXT, false)),
             List.of("id"));
 
     @Test
@@ -472,12 +474,151 @@ class AggregateBuilderTests {
         assertThatThrownBy(() -> builder.metricAliases(EXPENSES, spec))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Filtering by a related table is not supported yet");
+        assertThatThrownBy(() -> builder.aggregate(EXPENSES, spec,
+                List.of(ResolvedGroup.plain(new AggregateSpec.Group("status", null)))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Filtering by a related table is not supported yet");
+    }
+
+    @Test
+    void relatedFilterOnAGroupedLinkColumnReusesItsJoin() {
+        // The batch example: order_items sums line_total per order month,
+        // excluding cancelled orders and keeping one year of dated orders.
+        AggregateSpec.Group grouped =
+                new AggregateSpec.Group("order_id", "order_date", DateBucket.MONTH);
+        AggregateSpec.RelatedFilter notCancelled =
+                new AggregateSpec.RelatedFilter("neq", "order_id", "status", "cancelled");
+        AggregateSpec.RelatedFilter since =
+                new AggregateSpec.RelatedFilter("gte", "order_id", "order_date", "2025-01-01");
+        AggregateSpec spec = new AggregateSpec(List.of(grouped),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.SUM, "line_total")),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null,
+                List.of(notCancelled, since));
+        List<ResolvedGroup> groups =
+                List.of(sameSourceLink(grouped, LINKED_ORDERS, "id", "order_date"));
+        List<ResolvedFilter> filters = List.of(
+                sameSourceFilter(notCancelled, LINKED_ORDERS, "id", "status", "cancelled"),
+                sameSourceFilter(since, LINKED_ORDERS, "id", "order_date",
+                        LocalDate.of(2025, 1, 1)));
+
+        SqlStatement postgres = new AggregateBuilder(DatabaseType.POSTGRESQL, "public")
+                .aggregate(ORDER_ITEMS, spec, groups, filters);
+        assertThat(postgres.sql()).isEqualTo(
+                "SELECT CAST(DATE_TRUNC('month', j1.\"order_date\") AS DATE)"
+                        + " AS \"order_id_order_date_month\","
+                        + " SUM(b.\"line_total\") AS \"sum_line_total\""
+                        + " FROM \"public\".\"order_items\" b"
+                        + " LEFT JOIN \"public\".\"orders\" j1 ON j1.\"id\" = b.\"order_id\""
+                        + " WHERE j1.\"status\" <> ? AND j1.\"order_date\" >= ?"
+                        + " GROUP BY CAST(DATE_TRUNC('month', j1.\"order_date\") AS DATE)"
+                        + " ORDER BY \"order_id_order_date_month\" ASC");
+        assertThat(postgres.parameters()).containsExactly("cancelled", LocalDate.of(2025, 1, 1));
+
+        SqlStatement sqlServer = new AggregateBuilder(DatabaseType.SQLSERVER, "sales", "dbo")
+                .aggregate(ORDER_ITEMS, spec, groups, filters);
+        assertThat(sqlServer.sql()).isEqualTo(
+                "SELECT DATEFROMPARTS(YEAR(j1.[order_date]), MONTH(j1.[order_date]), 1)"
+                        + " AS [order_id_order_date_month],"
+                        + " SUM(b.[line_total]) AS [sum_line_total]"
+                        + " FROM [sales].[dbo].[order_items] b"
+                        + " LEFT JOIN [sales].[dbo].[orders] j1 ON j1.[id] = b.[order_id]"
+                        + " WHERE j1.[status] <> ? AND j1.[order_date] >= ?"
+                        + " GROUP BY DATEFROMPARTS(YEAR(j1.[order_date]),"
+                        + " MONTH(j1.[order_date]), 1)"
+                        + " ORDER BY [order_id_order_date_month] ASC");
+        assertThat(sqlServer.parameters()).containsExactly("cancelled", LocalDate.of(2025, 1, 1));
+
+        assertThat(new AggregateBuilder(DatabaseType.POSTGRESQL, "public")
+                .metricAliases(ORDER_ITEMS, spec, groups, filters))
+                .containsExactly("sum_line_total");
+    }
+
+    @Test
+    void relatedFiltersWithoutAGroupedLinkColumnAddTheirOwnJoin() {
+        AggregateSpec.Group status = new AggregateSpec.Group("status", null);
+        AggregateSpec.RelatedFilter office =
+                new AggregateSpec.RelatedFilter("eq", "department_id", "name", "office");
+        AggregateSpec.RelatedFilter opened =
+                new AggregateSpec.RelatedFilter("isnull", "department_id", "opened_on", "true");
+        AggregateSpec spec = new AggregateSpec(List.of(status),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.SUM, "amount")),
+                Map.of("status", "paid"), Map.of(), Map.of(), Map.of(), List.of(), null, null,
+                List.of(office, opened));
+        List<ResolvedFilter> filters = List.of(
+                sameSourceFilter(office, DEPARTMENTS, "id", "name", "office"),
+                sameSourceFilter(opened, DEPARTMENTS, "id", "opened_on", Boolean.TRUE));
+
+        SqlStatement statement = new AggregateBuilder(DatabaseType.POSTGRESQL)
+                .aggregate(EXPENSES, spec, List.of(ResolvedGroup.plain(status)), filters);
+
+        // The base table is aliased exactly as for a related group; the base
+        // filters keep their b. qualification and the bound values follow the
+        // clause order: the base filter first, the join conditions after.
+        assertThat(statement.sql()).isEqualTo(
+                "SELECT b.\"status\" AS \"status\", SUM(b.\"amount\") AS \"sum_amount\""
+                        + " FROM \"expenses\" b"
+                        + " LEFT JOIN \"departments\" j1 ON j1.\"id\" = b.\"department_id\""
+                        + " WHERE b.\"status\" = ? AND j1.\"name\" = ?"
+                        + " AND j1.\"opened_on\" IS NULL"
+                        + " GROUP BY b.\"status\" ORDER BY \"sum_amount\" DESC");
+        assertThat(statement.parameters()).containsExactly("paid", "office");
+    }
+
+    @Test
+    void containsRelatedFilterUsesTheSameEscapedLikePattern() {
+        AggregateSpec.RelatedFilter name =
+                new AggregateSpec.RelatedFilter("contains", "department_id", "name", "100%_off!");
+        AggregateSpec spec = new AggregateSpec(List.of(),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null, List.of(name));
+        List<ResolvedFilter> filters = List.of(sameSourceFilter(name, DEPARTMENTS, "id", "name",
+                "100%_off!"));
+
+        SqlStatement statement = new AggregateBuilder(DatabaseType.POSTGRESQL)
+                .aggregate(EXPENSES, spec, List.of(), filters);
+
+        assertThat(statement.sql()).isEqualTo(
+                "SELECT COUNT(*) AS \"count\" FROM \"expenses\" b"
+                        + " LEFT JOIN \"departments\" j1 ON j1.\"id\" = b.\"department_id\""
+                        + " WHERE LOWER(j1.\"name\") LIKE LOWER(?) ESCAPE '!'"
+                        + " ORDER BY \"count\" DESC");
+        assertThat(statement.parameters()).containsExactly("%100!%!_off!!%");
+    }
+
+    @Test
+    void crossSourceFilterPlansAreRefusedByTheBuilder() {
+        AggregateSpec.Group status = new AggregateSpec.Group("status", null);
+        AggregateSpec.RelatedFilter office =
+                new AggregateSpec.RelatedFilter("eq", "department_id", "name", "office");
+        AggregateSpec spec = new AggregateSpec(List.of(status),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null, List.of(office));
+        List<ResolvedFilter> crossSource = List.of(new ResolvedFilter(office, "sales",
+                DEPARTMENTS, discoveredColumn(DEPARTMENTS, "id"),
+                discoveredColumn(DEPARTMENTS, "name"), false, "office"));
+        AggregateBuilder builder = new AggregateBuilder(DatabaseType.POSTGRESQL);
+
+        assertThatThrownBy(() -> builder.aggregate(EXPENSES, spec,
+                List.of(ResolvedGroup.plain(status)), crossSource))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("cross-source filters are planned by DataQueryService");
+        assertThatThrownBy(() -> builder.metricAliases(EXPENSES, spec,
+                List.of(ResolvedGroup.plain(status)), crossSource))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("cross-source filters are planned by DataQueryService");
     }
 
     private static ResolvedGroup sameSourceLink(AggregateSpec.Group group, EntityModel target,
                                                 String key, String column) {
         return new ResolvedGroup(group, "operations", target,
                 discoveredColumn(target, key), discoveredColumn(target, column), true);
+    }
+
+    private static ResolvedFilter sameSourceFilter(AggregateSpec.RelatedFilter filter,
+                                                   EntityModel target, String key, String column,
+                                                   Object value) {
+        return new ResolvedFilter(filter, "operations", target,
+                discoveredColumn(target, key), discoveredColumn(target, column), true, value);
     }
 
     private static ColumnModel discoveredColumn(EntityModel entity, String name) {
