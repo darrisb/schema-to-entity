@@ -186,7 +186,10 @@ public final class SelectBuilder {
      * Same clause with the {@code joined} conditions of a related aggregate
      * filter (RF-003) added last: each names an already-qualified column of a
      * joined alias, so it reads through the same {@link #condition} vocabulary
-     * as the base filters and binds its value the same way.
+     * as the base filters and binds its value the same way. The one
+     * difference: a joined {@code neq} also matches rows whose
+     * {@code LEFT JOIN} produced no related record, so those rows are
+     * retained rather than dropped.
      */
     void appendWhere(StringBuilder sql, EntityModel entity,
                      Map<String, Object> equals, Map<String, Object> notEquals,
@@ -216,8 +219,19 @@ public final class SelectBuilder {
                     "isnull", entry.getValue(), parameters));
         }
         for (FilterCondition filter : joined) {
-            clauses.add(condition(filter.reference(), filter.operator(), filter.value(),
-                    parameters));
+            String clause = condition(filter.reference(), filter.operator(), filter.value(),
+                    parameters);
+            if ("neq".equals(filter.operator())) {
+                // The reference joins through a LEFT JOIN, so a row with no
+                // matching related record has NULL here — and a row without a
+                // related record is not one whose related value equals the
+                // filtered one, so the neq must keep it. The wrapper reuses
+                // the same vocabulary: the inner neq binds the value, the
+                // isnull part binds nothing.
+                clause = "(" + clause + " OR "
+                        + condition(filter.reference(), "isnull", Boolean.TRUE, parameters) + ")";
+            }
+            clauses.add(clause);
         }
         if (!clauses.isEmpty()) {
             sql.append(" WHERE ").append(String.join(" AND ", clauses));
@@ -231,7 +245,9 @@ public final class SelectBuilder {
      * {@code LIKE ... ESCAPE} pattern and {@code isnull} {@code IS NULL} or
      * {@code IS NOT NULL} (its Boolean picks which; it binds nothing). The
      * row-query clause above and the joined conditions of related aggregate
-     * filters share this method, so an operator reads identically everywhere.
+     * filters share this method, so an operator reads identically everywhere;
+     * only the joined {@code neq} is extended above with an {@code OR ... IS
+     * NULL} to keep rows whose {@code LEFT JOIN} missed.
      */
     String condition(String reference, String operator, Object value, List<Object> parameters) {
         return switch (operator) {

@@ -35,7 +35,8 @@ import java.util.Set;
  * same-source {@link ResolvedFilter} (RF-003) becomes a condition on the
  * joined alias in the WHERE clause — reusing the join of a link column that is
  * also grouped, otherwise adding its own {@code LEFT JOIN} the same way groups
- * do — and its value is bound like any other filter. Related filters that
+ * do — and its value is bound like any other filter; a related {@code neq}
+ * additionally keeps rows whose join found no related record. Related filters that
  * arrive unresolved, and cross-source filter plans, are refused here.
  */
 public final class AggregateBuilder {

@@ -509,7 +509,8 @@ class AggregateBuilderTests {
                         + " SUM(b.\"line_total\") AS \"sum_line_total\""
                         + " FROM \"public\".\"order_items\" b"
                         + " LEFT JOIN \"public\".\"orders\" j1 ON j1.\"id\" = b.\"order_id\""
-                        + " WHERE j1.\"status\" <> ? AND j1.\"order_date\" >= ?"
+                        + " WHERE (j1.\"status\" <> ? OR j1.\"status\" IS NULL)"
+                        + " AND j1.\"order_date\" >= ?"
                         + " GROUP BY CAST(DATE_TRUNC('month', j1.\"order_date\") AS DATE)"
                         + " ORDER BY \"order_id_order_date_month\" ASC");
         assertThat(postgres.parameters()).containsExactly("cancelled", LocalDate.of(2025, 1, 1));
@@ -522,7 +523,8 @@ class AggregateBuilderTests {
                         + " SUM(b.[line_total]) AS [sum_line_total]"
                         + " FROM [sales].[dbo].[order_items] b"
                         + " LEFT JOIN [sales].[dbo].[orders] j1 ON j1.[id] = b.[order_id]"
-                        + " WHERE j1.[status] <> ? AND j1.[order_date] >= ?"
+                        + " WHERE (j1.[status] <> ? OR j1.[status] IS NULL)"
+                        + " AND j1.[order_date] >= ?"
                         + " GROUP BY DATEFROMPARTS(YEAR(j1.[order_date]),"
                         + " MONTH(j1.[order_date]), 1)"
                         + " ORDER BY [order_id_order_date_month] ASC");
@@ -531,6 +533,32 @@ class AggregateBuilderTests {
         assertThat(new AggregateBuilder(DatabaseType.POSTGRESQL, "public")
                 .metricAliases(ORDER_ITEMS, spec, groups, filters))
                 .containsExactly("sum_line_total");
+    }
+
+    @Test
+    void relatedNeqFilterKeepsRowsWithNoMatchingRelatedRecord() {
+        // expenses.department_id is nullable, so an expense without a
+        // department joins to a NULL name. That expense is not in the excluded
+        // department, so the neq must keep it: the clause is
+        // (<> ? OR IS NULL), not a plain <>, and the value binds exactly once.
+        AggregateSpec.RelatedFilter notTools =
+                new AggregateSpec.RelatedFilter("neq", "department_id", "name", "tools");
+        AggregateSpec spec = new AggregateSpec(List.of(),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null,
+                List.of(notTools));
+        List<ResolvedFilter> filters = List.of(
+                sameSourceFilter(notTools, DEPARTMENTS, "id", "name", "tools"));
+
+        SqlStatement statement = new AggregateBuilder(DatabaseType.POSTGRESQL)
+                .aggregate(EXPENSES, spec, List.of(), filters);
+
+        assertThat(statement.sql()).isEqualTo(
+                "SELECT COUNT(*) AS \"count\" FROM \"expenses\" b"
+                        + " LEFT JOIN \"departments\" j1 ON j1.\"id\" = b.\"department_id\""
+                        + " WHERE (j1.\"name\" <> ? OR j1.\"name\" IS NULL)"
+                        + " ORDER BY \"count\" DESC");
+        assertThat(statement.parameters()).containsExactly("tools");
     }
 
     @Test
