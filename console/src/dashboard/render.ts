@@ -45,9 +45,12 @@ function tagWidget(element: HTMLElement, widget: DashboardWidget): void {
 /**
  * The widget element for one spec widget: the tag and attributes follow the
  * widget type — kpi -> ui-kpi (label, value-field, format), bar-chart ->
- * ui-bar-chart (title, x-field, y-field, format), line-chart -> ui-line-chart
- * (title, x-field, comma-joined y-fields, format) and table -> ui-table with
- * one {field, label} column per spec field.
+ * ui-bar-chart (x-field, y-field, format, aria-label), line-chart ->
+ * ui-line-chart (x-field, comma-joined y-fields, format, aria-label) and
+ * table -> ui-table with one {field, label} column per spec field. Charts
+ * carry no title attribute — the card already shows the widget title and the
+ * chart would repeat it — but they get aria-label so the widget stays
+ * accessible.
  */
 export function createWidget(widget: DashboardWidget): HTMLElement {
   const element =
@@ -72,7 +75,7 @@ function kpiElement(widget: DashboardWidget): HTMLElement {
 
 function barChartElement(widget: DashboardWidget): HTMLElement {
   const chart = document.createElement("ui-bar-chart");
-  chart.setAttribute("title", widget.title);
+  chart.setAttribute("aria-label", widget.title);
   chart.setAttribute("x-field", widget.x ?? "");
   chart.setAttribute("y-field", widget.y[0] ?? "");
   applyFormat(chart, widget);
@@ -81,7 +84,7 @@ function barChartElement(widget: DashboardWidget): HTMLElement {
 
 function lineChartElement(widget: DashboardWidget): HTMLElement {
   const chart = document.createElement("ui-line-chart");
-  chart.setAttribute("title", widget.title);
+  chart.setAttribute("aria-label", widget.title);
   chart.setAttribute("x-field", widget.x ?? "");
   chart.setAttribute("y-fields", widget.y.join(","));
   applyFormat(chart, widget);

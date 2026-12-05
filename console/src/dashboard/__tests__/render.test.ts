@@ -72,7 +72,7 @@ test("a kpi widget without a format carries no format attribute", () => {
   assert.equal(attributes(element)["format"], undefined);
 });
 
-test("a bar-chart widget becomes ui-bar-chart with title, x-field, y-field and format", () => {
+test("a bar-chart widget becomes ui-bar-chart with x-field, y-field and format", () => {
   const element = createWidget(
     makeWidget({
       type: "bar-chart",
@@ -85,7 +85,10 @@ test("a bar-chart widget becomes ui-bar-chart with title, x-field, y-field and f
   );
 
   assert.equal(element.tagName, "UI-BAR-CHART");
-  assert.equal(attributes(element)["title"], "Revenue by month");
+  // The card shows the title, so the chart must not repeat it; aria-label
+  // carries it instead.
+  assert.equal(attributes(element)["title"], undefined);
+  assert.equal(attributes(element)["aria-label"], "Revenue by month");
   assert.equal(attributes(element)["x-field"], "created_at_month");
   assert.equal(attributes(element)["y-field"], "sum_amount");
   assert.equal(attributes(element)["format"], "currency");
@@ -104,10 +107,40 @@ test("a line-chart widget becomes ui-line-chart with comma-joined y-fields", () 
   );
 
   assert.equal(element.tagName, "UI-LINE-CHART");
-  assert.equal(attributes(element)["title"], "Revenue and count");
+  assert.equal(attributes(element)["title"], undefined);
+  assert.equal(attributes(element)["aria-label"], "Revenue and count");
   assert.equal(attributes(element)["x-field"], "created_at_month");
   assert.equal(attributes(element)["y-fields"], "sum_amount,count");
   assert.equal(attributes(element)["format"], "number");
+});
+
+test("a chart card shows the widget title once, on the card", () => {
+  for (const type of ["bar-chart", "line-chart"] as const) {
+    const card = createWidgetCard(
+      makeWidget({
+        type,
+        title: "Revenue by month",
+        metrics: ["count"],
+        x: "created_at_month",
+        y: ["count"],
+      }),
+    );
+
+    assert.equal(card.getAttribute("title"), "Revenue by month");
+    const chart = card.querySelector<HTMLElement>(
+      type === "bar-chart" ? "ui-bar-chart" : "ui-line-chart",
+    );
+    assert.ok(chart, "the chart element sits inside the card");
+    assert.equal(chart.getAttribute("title"), null, "the chart does not repeat the title");
+    assert.equal(chart.getAttribute("aria-label"), "Revenue by month");
+    // With no title attribute the component draws no visible heading, so the
+    // title appears exactly once on the card.
+    assert.equal(
+      chart.shadowRoot?.querySelector('[part="title"]')?.textContent,
+      "",
+      "the chart renders no title of its own",
+    );
+  }
 });
 
 test("a table widget becomes ui-table with one column per spec field", () => {
