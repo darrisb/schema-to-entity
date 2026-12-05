@@ -77,6 +77,8 @@ services:
       DASHBOARD_LLM_URL: ${DASHBOARD_LLM_URL:-http://host.docker.internal:8080/v1}
       DASHBOARD_LLM_MODEL: ${DASHBOARD_LLM_MODEL:-}
       DASHBOARD_LLM_API_KEY: ${DASHBOARD_LLM_API_KEY:-}
+      DASHBOARD_LLM_TIMEOUT: ${DASHBOARD_LLM_TIMEOUT:-300s}
+      DASHBOARD_LLM_DISABLE_THINKING: ${DASHBOARD_LLM_DISABLE_THINKING:-false}
     extra_hosts:
       # Map host.docker.internal to the host gateway so Linux hosts (where
       # Docker does not provide the name natively) resolve it too.

@@ -143,7 +143,8 @@ schema-to-entity:
 | `schema-to-entity.dashboard-llm-url` | `http://localhost:8080/v1` | OpenAI-compatible chat completions server the question and schema summary are sent to. |
 | `schema-to-entity.dashboard-llm-model` | *(unset)* | Optional model name sent with each chat request. |
 | `schema-to-entity.dashboard-llm-api-key` | *(unset)* | Optional bearer token for the chat server. |
-| `schema-to-entity.dashboard-llm-timeout` | `120s` | Connect and read timeout of the chat request. |
+| `schema-to-entity.dashboard-llm-timeout` | `300s` | Connect and read timeout of the chat request. Local reasoning models can need minutes on a large question; a timeout is reported as "The model did not answer within N seconds". |
+| `schema-to-entity.dashboard-llm-disable-thinking` | `false` | Sends `chat_template_kwargs: {enable_thinking: false}` so reasoning models (Qwen-style templates on llama.cpp or vLLM) answer without a thinking phase. Much faster; leave off for servers that reject unknown request fields. |
 
 Each source accepts:
 
@@ -865,7 +866,8 @@ If the first answer fails, every error is sent back to the LLM for exactly one c
 | `schema-to-entity.dashboard-llm-url` | `http://localhost:8080/v1` | Base URL of an OpenAI-compatible chat completions server (llama.cpp `llama-server`, vLLM, Ollama, OpenAI); the client POSTs `/chat/completions` there. |
 | `schema-to-entity.dashboard-llm-model` | *(unset)* | Optional model name sent with each request. |
 | `schema-to-entity.dashboard-llm-api-key` | *(unset)* | Optional bearer token; it is redacted from error messages. |
-| `schema-to-entity.dashboard-llm-timeout` | `120s` | Connect and read timeout of the chat request. |
+| `schema-to-entity.dashboard-llm-timeout` | `300s` | Connect and read timeout of the chat request. Local reasoning models can need minutes on a large question; a timeout is reported as "The model did not answer within N seconds". |
+| `schema-to-entity.dashboard-llm-disable-thinking` | `false` | Sends `chat_template_kwargs: {enable_thinking: false}` so reasoning models (Qwen-style templates on llama.cpp or vLLM) answer without a thinking phase. Much faster; leave off for servers that reject unknown request fields. |
 
 **Security:** everything about a generation leaves the machine — the prompt sends the question plus the schema summary of every configured source (table and column names, overlay labels and descriptions; never row data or sampled values) to `dashboard-llm-url`, so use a local or otherwise trusted LLM server. The endpoint has no authentication or CORS mapping of its own, like the other admin endpoints, and is registered only when `dashboard-enabled` and `llm-enabled` are true. Validation checks that a widget's query *can* run, not that it measures what the question meant — the LLM can still pick the wrong metric (counting unpaid invoices as revenue, say) even when the spec is valid; see Known Issues #16.
 

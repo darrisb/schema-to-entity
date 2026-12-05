@@ -36,6 +36,8 @@ public class LlmChatClient {
     private final RestClient restClient;
     private final String model;
     private final String apiKey;
+    private final boolean disableThinking;
+    private final long timeoutSeconds;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /** Builds a client from the {@code schema-to-entity.dashboard-llm-*} properties. */
@@ -48,6 +50,8 @@ public class LlmChatClient {
         this.restClient = restClient;
         this.model = blankToNull(properties.getDashboardLlmModel());
         this.apiKey = blankToNull(properties.getDashboardLlmApiKey());
+        this.disableThinking = properties.isDashboardLlmDisableThinking();
+        this.timeoutSeconds = properties.getDashboardLlmTimeout().toSeconds();
     }
 
     /**
@@ -86,6 +90,9 @@ public class LlmChatClient {
         if (withResponseFormat) {
             body.put("response_format", Map.of("type", "json_object"));
         }
+        if (disableThinking) {
+            body.put("chat_template_kwargs", Map.of("enable_thinking", false));
+        }
         String response;
         try {
             response = restClient.post()
@@ -109,9 +116,27 @@ public class LlmChatClient {
                     failureMessage(e.getStatusCode(), e.getResponseBodyAsString()), e);
         }
         catch (RestClientException e) {
+            if (causedByTimeout(e)) {
+                // A read timeout surfaces mid-body as an "error while extracting
+                // response" message that names no timeout; say what happened.
+                throw new LlmChatException("The model did not answer within " + timeoutSeconds
+                        + " seconds. Large questions on a local model can take longer: raise"
+                        + " DASHBOARD_LLM_TIMEOUT, or set DASHBOARD_LLM_DISABLE_THINKING=true"
+                        + " for a reasoning model.", e);
+            }
             throw new LlmChatException("LLM chat request failed: " + e.getMessage(), e);
         }
         return extractContent(response);
+    }
+
+    private static boolean causedByTimeout(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.net.SocketTimeoutException
+                    || cause instanceof java.net.http.HttpTimeoutException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String extractContent(String response) {
