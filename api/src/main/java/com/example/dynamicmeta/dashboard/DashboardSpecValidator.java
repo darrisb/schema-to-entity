@@ -3,15 +3,31 @@ package com.example.dynamicmeta.dashboard;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import com.example.dynamicmeta.connection.DatabaseType;
+import com.example.dynamicmeta.data.AggregateBuilder;
+import com.example.dynamicmeta.data.AggregateParameterParser;
+import com.example.dynamicmeta.data.AggregateSpec;
+import com.example.dynamicmeta.data.EntityModel;
+import com.example.dynamicmeta.data.EntityNotFoundException;
+import com.example.dynamicmeta.data.QueryParameterParser;
+import com.example.dynamicmeta.data.SchemaCache;
+import com.example.dynamicmeta.data.SourceNotFoundException;
+import com.example.dynamicmeta.data.SourceSchema;
+
 /**
- * Checks the shape of a dashboard spec: which fields a widget of each type
- * must and must not have, and simple bounds. This runs before any schema
- * lookup, and collects every problem instead of stopping at the first, so the
- * messages can be sent back to the LLM. Schema-level checks (entities,
- * columns, output names against the real aggregate endpoint) happen later.
+ * Checks a dashboard spec. {@link #validateStructure(DashboardSpec)} checks
+ * the shape: which fields a widget of each type must and must not have, and
+ * simple bounds. {@link #validate(DashboardSpec)} runs that first and, when
+ * the shape is fine, checks every widget's query against the cached schema by
+ * turning it into the same parameter map the data endpoints receive and
+ * running the real parsers, so a valid spec is exactly a query the data API
+ * accepts. Both collect every problem instead of stopping at the first, so
+ * the messages can be sent back to the LLM. Widget text never reaches SQL:
+ * it only flows through these parameter maps and parsers.
  */
 public final class DashboardSpecValidator {
 
@@ -23,7 +39,21 @@ public final class DashboardSpecValidator {
     private static final int MAX_LIMIT = 100;
     private static final int MAX_FILTERS = 10;
 
-    private DashboardSpecValidator() {
+    private final SchemaCache schemaCache;
+    private final QueryParameterParser queryParameterParser;
+    private final AggregateParameterParser aggregateParameterParser;
+
+    /**
+     * Creates a validator that checks widget queries against the schemas
+     * cached for the data API, with the same page-size bounds the endpoints
+     * enforce.
+     */
+    public DashboardSpecValidator(SchemaCache schemaCache,
+                                  QueryParameterParser queryParameterParser) {
+        this.schemaCache = Objects.requireNonNull(schemaCache, "schemaCache");
+        this.queryParameterParser =
+                Objects.requireNonNull(queryParameterParser, "queryParameterParser");
+        this.aggregateParameterParser = new AggregateParameterParser(queryParameterParser);
     }
 
     /** Validates a spec's structure and returns every problem found. */
@@ -47,6 +77,140 @@ public final class DashboardSpecValidator {
             validateWidget(widget, prefix, errors);
         }
         return new DashboardValidationResult(errors);
+    }
+
+    /**
+     * Validates the structure first; only a structurally valid spec has its
+     * widget queries checked against the schema. Every problem is reported
+     * at once, prefixed with the widget id so the messages can be mapped back.
+     */
+    public DashboardValidationResult validate(DashboardSpec spec) {
+        DashboardValidationResult structure = validateStructure(spec);
+        if (!structure.isValid()) {
+            return structure;
+        }
+        List<DashboardWidget> widgets = spec.widgets();
+        List<String> errors = new ArrayList<>();
+        for (int i = 0; i < widgets.size(); i++) {
+            DashboardWidget widget = widgets.get(i);
+            String prefix = prefix(widget, i);
+            if (DashboardWidget.TYPE_TABLE.equals(widget.type())) {
+                validateTableQuery(widget, prefix, errors);
+            } else {
+                validateAggregateQuery(widget, prefix, errors);
+            }
+        }
+        return new DashboardValidationResult(errors);
+    }
+
+    private void validateAggregateQuery(DashboardWidget widget, String prefix,
+                                        List<String> errors) {
+        ResolvedEntity resolved = resolveEntity(widget, prefix, errors);
+        if (resolved == null) {
+            return;
+        }
+        AggregateSpec spec;
+        try {
+            spec = aggregateParameterParser.parse(resolved.entity(),
+                    WidgetQueryParameters.toParameters(widget));
+        } catch (IllegalArgumentException exception) {
+            errors.add(prefix + ": " + exception.getMessage());
+            return;
+        }
+        List<String> groupNames = spec.groupBy().stream()
+                .map(AggregateSpec.Group::outputName).toList();
+        List<String> metricNames;
+        try {
+            metricNames = metricNames(resolved, spec);
+        } catch (IllegalArgumentException exception) {
+            errors.add(prefix + ": " + exception.getMessage());
+            return;
+        }
+        checkOutputName("x", widget.x(), groupNames, prefix, errors);
+        for (String y : widget.y()) {
+            checkOutputName("y", y, metricNames, prefix, errors);
+        }
+    }
+
+    private void validateTableQuery(DashboardWidget widget, String prefix,
+                                    List<String> errors) {
+        ResolvedEntity resolved = resolveEntity(widget, prefix, errors);
+        if (resolved == null) {
+            return;
+        }
+        try {
+            queryParameterParser.parse(resolved.entity(),
+                    WidgetQueryParameters.toParameters(widget));
+        } catch (IllegalArgumentException exception) {
+            errors.add(prefix + ": " + exception.getMessage());
+        }
+    }
+
+    /**
+     * Resolves the widget's {@code source:entity} to the cached schema and
+     * entity, reporting {@code unknown entity <entity>} for an unknown source
+     * or entity, exactly like the data endpoints answer. Returns null after
+     * reporting.
+     */
+    private ResolvedEntity resolveEntity(DashboardWidget widget, String prefix,
+                                         List<String> errors) {
+        String entity = widget.entity();
+        if (entity == null || entity.isBlank()) {
+            errors.add(prefix + ": entity is required");
+            return null;
+        }
+        int colon = entity.indexOf(':');
+        if (colon <= 0) {
+            errors.add(prefix + ": entity must be 'source:entity', found '" + entity + "'");
+            return null;
+        }
+        try {
+            SourceSchema schema = schemaCache.get(entity.substring(0, colon));
+            return new ResolvedEntity(schema, schema.entity(entity.substring(colon + 1)));
+        } catch (SourceNotFoundException | EntityNotFoundException exception) {
+            errors.add(prefix + ": unknown entity " + entity);
+            return null;
+        }
+    }
+
+    /**
+     * The metric output names the aggregate endpoint would return, resolved
+     * by the real {@link AggregateBuilder} so a metric on a column of the
+     * wrong category is rejected exactly as the data API rejects it.
+     */
+    private static List<String> metricNames(ResolvedEntity resolved, AggregateSpec spec) {
+        DatabaseType databaseType = DatabaseType.fromId(resolved.schema().databaseType());
+        if (databaseType == null) {
+            throw new IllegalArgumentException(
+                    "Unsupported database type: " + resolved.schema().databaseType());
+        }
+        return new AggregateBuilder(databaseType, resolved.schema().catalog(),
+                resolved.schema().schema()).metricAliases(resolved.entity(), spec);
+    }
+
+    /**
+     * Reports a chart output name that is not one of the query's own output
+     * names (matched ignoring case, like the parsers match columns), listing
+     * the allowed names. An absent name is not a query problem.
+     */
+    private static void checkOutputName(String kind, String requested, List<String> allowed,
+                                        String prefix, List<String> errors) {
+        if (requested == null || requested.isBlank()) {
+            return;
+        }
+        boolean known = allowed.stream().anyMatch(requested::equalsIgnoreCase);
+        if (!known) {
+            errors.add(prefix + ": unknown " + kind + " name '" + requested
+                    + "'; allowed names: " + allowedNames(allowed));
+        }
+    }
+
+    private static String allowedNames(List<String> names) {
+        return names.isEmpty() ? "none" : String.join(", ", names);
+    }
+
+    /** One widget's resolved entity together with the schema it came from. */
+    private record ResolvedEntity(SourceSchema schema, EntityModel entity) {
     }
 
     private static void validateTitle(String title, List<String> errors) {
