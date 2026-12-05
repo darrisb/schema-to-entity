@@ -17,6 +17,10 @@ class AggregateParameterParserTests {
             new ColumnModel("created_at", "timestamp", ColumnCategory.TIMESTAMP, true),
             new ColumnModel("sale_date", "date", ColumnCategory.DATE, true)), List.of());
 
+    private static final EntityModel RELEASES = new EntityModel("releases", "table", List.of(
+            new ColumnModel("release.desc", "varchar(200)", ColumnCategory.TEXT, true),
+            new ColumnModel("version", "varchar(20)", ColumnCategory.TEXT, true)), List.of());
+
     private final AggregateParameterParser parser =
             new AggregateParameterParser(new QueryParameterParser(20, 200));
 
@@ -124,6 +128,40 @@ class AggregateParameterParserTests {
                 .isEqualTo(QuerySpec.Direction.DESC);
     }
 
+    @Test
+    void sortExactlyMatchingADottedGroupNameKeepsTheFullColumn() {
+        AggregateSpec spec = parseSorted(RELEASES, "release.desc", "count", "release.desc");
+
+        assertThat(spec.sort().column()).isEqualTo("release.desc");
+        assertThat(spec.sort().direction()).isEqualTo(QuerySpec.Direction.ASC);
+        assertThat(new AggregateBuilder(DatabaseType.POSTGRESQL).aggregate(RELEASES, spec).sql())
+                .endsWith("GROUP BY \"release.desc\" ORDER BY \"release.desc\" ASC LIMIT ?");
+    }
+
+    @Test
+    void directionSuffixStillAppliesToADottedColumnName() {
+        AggregateSpec descending = parseSorted(RELEASES, "release.desc", "count",
+                "release.desc.desc");
+        assertThat(descending.sort().column()).isEqualTo("release.desc");
+        assertThat(descending.sort().direction()).isEqualTo(QuerySpec.Direction.DESC);
+
+        AggregateSpec ascending = parseSorted(RELEASES, "release.desc", "count",
+                "release.desc.ASC");
+        assertThat(ascending.sort().column()).isEqualTo("release.desc");
+        assertThat(ascending.sort().direction()).isEqualTo(QuerySpec.Direction.ASC);
+    }
+
+    @Test
+    void sortExactlyMatchingADottedMetricAliasKeepsTheFullAlias() {
+        AggregateSpec spec = parseSorted(RELEASES, "version", "count:release.desc",
+                "count_release.desc");
+
+        assertThat(spec.sort().column()).isEqualTo("count_release.desc");
+        assertThat(spec.sort().direction()).isEqualTo(QuerySpec.Direction.ASC);
+        assertThat(new AggregateBuilder(DatabaseType.POSTGRESQL).aggregate(RELEASES, spec).sql())
+                .endsWith("ORDER BY \"count_release.desc\" ASC LIMIT ?");
+    }
+
     private AggregateSpec parse(String group) {
         return parser.parse(SALES, Map.of(
                 "group", List.of(group),
@@ -134,6 +172,14 @@ class AggregateParameterParserTests {
         return parser.parse(SALES, Map.of(
                 "group", List.of(group),
                 "metric", List.of("count"),
+                "sort", List.of(sort)));
+    }
+
+    private AggregateSpec parseSorted(EntityModel entity, String group, String metric,
+                                      String sort) {
+        return parser.parse(entity, Map.of(
+                "group", List.of(group),
+                "metric", List.of(metric),
                 "sort", List.of(sort)));
     }
 }

@@ -42,8 +42,8 @@ public final class AggregateParameterParser {
         }
 
         return new AggregateSpec(resolvedGroups, metrics, query.equals(), query.notEquals(),
-                query.contains(), query.nullChecks(), query.ranges(), parseSort(sortToken),
-                query.limit());
+                query.contains(), query.nullChecks(), query.ranges(),
+                parseSort(sortToken, resolvedGroups, metrics), query.limit());
     }
 
     /**
@@ -93,9 +93,12 @@ public final class AggregateParameterParser {
      * {@code +} or no prefix means ascending; a trailing {@code .asc} or
      * {@code .desc} (any case) states the direction the same way, so
      * {@code created_at_month.desc} sorts by the bucket output name
-     * {@code created_at_month} descending.
+     * {@code created_at_month} descending. A token that exactly names a
+     * selected group or metric is kept whole, so a column like
+     * {@code release.desc} stays sortable by its full name.
      */
-    private static AggregateSpec.Sort parseSort(String token) {
+    private static AggregateSpec.Sort parseSort(String token, List<AggregateSpec.Group> groups,
+                                                List<AggregateSpec.Metric> metrics) {
         if (token == null) return null;
         String column = token;
         QuerySpec.Direction direction = QuerySpec.Direction.ASC;
@@ -104,7 +107,7 @@ public final class AggregateParameterParser {
             column = token.substring(1);
         } else if (token.startsWith("+")) {
             column = token.substring(1);
-        } else {
+        } else if (!isSelectedName(column, groups, metrics)) {
             String lowered = column.toLowerCase(Locale.ROOT);
             if (lowered.endsWith(".desc")) {
                 direction = QuerySpec.Direction.DESC;
@@ -117,6 +120,25 @@ public final class AggregateParameterParser {
             throw new IllegalArgumentException("Invalid aggregate sort");
         }
         return new AggregateSpec.Sort(column, direction);
+    }
+
+    /** True when the token names a selected group or metric exactly, ignoring case. */
+    private static boolean isSelectedName(String name, List<AggregateSpec.Group> groups,
+                                          List<AggregateSpec.Metric> metrics) {
+        for (AggregateSpec.Group group : groups) {
+            if (group.outputName().equalsIgnoreCase(name)) return true;
+        }
+        for (AggregateSpec.Metric metric : metrics) {
+            if (metricAlias(metric).equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
+    /** The alias AggregateBuilder gives a metric: {@code count} or {@code <function>_<column>}. */
+    private static String metricAlias(AggregateSpec.Metric metric) {
+        if (metric.column() == null) return "count";
+        return metric.function().name().toLowerCase(Locale.ROOT) + "_"
+                + metric.column().toLowerCase(Locale.ROOT);
     }
 
     private static ColumnModel resolveColumn(EntityModel entity, String requested) {
