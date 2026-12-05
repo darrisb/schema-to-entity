@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -270,18 +271,21 @@ class RelatedGroupResolverTests {
     }
 
     @Test
-    void aggregateResolvesThroughTheResolverOnceTheGraphIsEnabled() {
+    void aggregateResolvesThroughTheResolverOnceTheGraphIsEnabled() throws Exception {
         SchemaToEntityProperties properties = new SchemaToEntityProperties();
         properties.setGraphEnabled(true);
         DataQueryService service = new DataQueryService(mock(SourceRegistry.class), cache,
                 new QueryParameterParser(properties), properties, () -> null, () -> resolver());
 
-        // The refusal now comes from AggregateBuilder, after the plan resolved.
+        // Same-source plans now build a SQL join; a cross-source plan still
+        // resolves first and is then refused by AggregateBuilder until the
+        // two-step read is planned in DataQueryService.
         assertThatThrownBy(() -> service.aggregate("operations", "expenses", Map.of(
-                "group", List.of("department_id->name"),
+                "group", List.of("order_id->total"),
                 "metric", List.of("count"))))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("Grouping by a related table is not supported yet");
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("cross-source groups are planned by DataQueryService");
+        verify(expander).resolve("operations", "expenses", "order_id");
     }
 
     private RelatedGroupResolver resolver() {

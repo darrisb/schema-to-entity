@@ -24,6 +24,11 @@ public record ResolvedGroup(AggregateSpec.Group group, String targetSource,
                             EntityModel targetEntity, ColumnModel targetKey,
                             ColumnModel targetColumn, boolean sameSource) {
 
+    /** A pass-through plan for a group that reads the base entity's own column. */
+    public static ResolvedGroup plain(AggregateSpec.Group group) {
+        return new ResolvedGroup(group, null, null, null, null, false);
+    }
+
     /** True when this group reads a column of a linked table. */
     public boolean related() {
         return group.relatedColumn() != null;

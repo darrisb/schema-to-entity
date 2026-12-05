@@ -6,13 +6,17 @@ import com.example.dynamicmeta.SchemaToEntityProperties.SourceProperties;
 import com.example.dynamicmeta.connection.ConnectionPolicy;
 import com.example.dynamicmeta.connection.ConnectionStringParser;
 import com.example.dynamicmeta.connection.JdbcConnectionFactory;
+import com.example.dynamicmeta.graph.OverlayStore;
+import com.example.dynamicmeta.graph.SchemaGraphBuilder;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
@@ -30,6 +34,8 @@ class AggregateEndpointTests {
     private static final String URL = "jdbc:h2:mem:ste_aggregate;DB_CLOSE_DELAY=-1";
     private static final ConnectionStringParser PARSER = new ConnectionStringParser();
     private static final ConnectionPolicy POLICY = new ConnectionPolicy(List.of(), true);
+    @TempDir
+    Path tempDir;
     private SourceRegistry registry;
     private MockMvc mockMvc;
 
@@ -48,6 +54,9 @@ class AggregateEndpointTests {
         properties.setDefaultPageSize(20);
         properties.setMaxPageSize(100);
         properties.setQueryTimeout(Duration.ofSeconds(15));
+        // RG-003: a same-source related group resolves through the graph, so
+        // the expander and resolver are wired as the starter wires them.
+        properties.setGraphEnabled(true);
 
         registry = new SourceRegistry(DataSourceDefinitions.from(properties, PARSER, POLICY),
                 new JdbcConnectionFactory(Duration.ofSeconds(10), Duration.ofSeconds(60)),
@@ -56,8 +65,12 @@ class AggregateEndpointTests {
                 new SchemaDiscoveryService(null, properties, POLICY,
                         new JdbcConnectionFactory(Duration.ofSeconds(10), Duration.ofSeconds(60))),
                 properties);
+        RelationshipExpander expander = new RelationshipExpander(
+                new SchemaGraphBuilder(registry, cache),
+                new OverlayStore(tempDir.resolve("overlay.json")));
         DataQueryService service = new DataQueryService(registry, cache,
-                new QueryParameterParser(properties), properties);
+                new QueryParameterParser(properties), properties, () -> expander,
+                () -> new RelatedGroupResolver(expander, cache));
         mockMvc = MockMvcBuilders.standaloneSetup(new DataController(service)).build();
     }
 
@@ -215,6 +228,25 @@ class AggregateEndpointTests {
                 .andExpect(jsonPath("$.rows[2].sum_amount").value(7.25));
     }
 
+    @Test
+    void sameSourceRelatedGroupRunsAsOneJoinAndReportsJoinedNames() throws Exception {
+        mockMvc.perform(get("/api/data/orders/expenses/aggregate")
+                        .param("group", "department_id->name")
+                        .param("metric", "count,sum:amount")
+                        .param("sort", "department_id_name"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groups[0]").value("DEPARTMENT_ID_name"))
+                .andExpect(jsonPath("$.metrics[0]").value("count"))
+                .andExpect(jsonPath("$.metrics[1]").value("sum_amount"))
+                .andExpect(jsonPath("$.rows.length()").value(2))
+                .andExpect(jsonPath("$.rows[0].DEPARTMENT_ID_name").value("office"))
+                .andExpect(jsonPath("$.rows[0].count").value(1))
+                .andExpect(jsonPath("$.rows[0].sum_amount").value(20.0))
+                .andExpect(jsonPath("$.rows[1].DEPARTMENT_ID_name").value("tools"))
+                .andExpect(jsonPath("$.rows[1].count").value(2))
+                .andExpect(jsonPath("$.rows[1].sum_amount").value(25.5));
+    }
+
     private static void seed() throws Exception {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL(URL);
@@ -238,6 +270,13 @@ class AggregateEndpointTests {
                     + "(4, date '2026-01-22', 5.50, 'open'),"
                     + "(5, date '2026-02-10', 20.00, 'closed'),"
                     + "(6, date '2026-03-03', 7.25, 'refunded')");
+            statement.execute("create table departments (id bigint primary key, "
+                    + "name varchar(40))");
+            statement.execute("insert into departments values (1, 'tools'), (2, 'office')");
+            statement.execute("create table expenses (id bigint primary key, department_id bigint "
+                    + "references departments(id), amount numeric(10,2))");
+            statement.execute("insert into expenses values "
+                    + "(1, 1, 10.00), (2, 1, 15.50), (3, 2, 20.00)");
         }
     }
 }

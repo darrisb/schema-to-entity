@@ -19,6 +19,28 @@ class AggregateBuilderTests {
             new ColumnModel("REGION", "varchar(20)", ColumnCategory.TEXT, true),
             new ColumnModel("CHANNEL", "varchar(20)", ColumnCategory.TEXT, true)), List.of());
 
+    private static final EntityModel EXPENSES = new EntityModel("expenses", "table", List.of(
+            new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("amount", "numeric(12,2)", ColumnCategory.NUMBER, true),
+            new ColumnModel("status", "varchar(20)", ColumnCategory.TEXT, false),
+            new ColumnModel("department_id", "bigint", ColumnCategory.NUMBER, true)), List.of("id"));
+
+    private static final EntityModel DEPARTMENTS = new EntityModel("departments", "table", List.of(
+            new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("name", "varchar(80)", ColumnCategory.TEXT, false),
+            new ColumnModel("opened_on", "date", ColumnCategory.DATE, true)), List.of("id"));
+
+    private static final EntityModel ORDER_ITEMS = new EntityModel("order_items", "table", List.of(
+            new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("order_id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("line_total", "numeric(12,2)", ColumnCategory.NUMBER, true)),
+            List.of("id"));
+
+    private static final EntityModel LINKED_ORDERS = new EntityModel("orders", "table", List.of(
+            new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("order_date", "timestamp", ColumnCategory.TIMESTAMP, false)),
+            List.of("id"));
+
     @Test
     void countGroupedByStatusUsesDialectQuotingAndPaging() {
         AggregateSpec spec = spec(List.of("status"),
@@ -298,6 +320,153 @@ class AggregateBuilderTests {
         assertThatThrownBy(() -> builder.metricAliases(ORDERS, spec))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Grouping by a related table is not supported yet");
+    }
+
+    @Test
+    void sameSourceRelatedGroupLeftJoinsTargetAndQualifiesBaseColumns() {
+        AggregateSpec.Group group = new AggregateSpec.Group("department_id", "name", null);
+        AggregateSpec spec = new AggregateSpec(List.of(group),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.SUM, "amount")),
+                Map.of("status", "paid"), Map.of(), Map.of(), Map.of(), List.of(), null, null);
+        List<ResolvedGroup> resolved = List.of(sameSourceLink(group, DEPARTMENTS, "id", "name"));
+
+        SqlStatement postgres = new AggregateBuilder(DatabaseType.POSTGRESQL, "public")
+                .aggregate(EXPENSES, spec, resolved);
+        assertThat(postgres.sql()).isEqualTo(
+                "SELECT j1.\"name\" AS \"department_id_name\","
+                        + " SUM(b.\"amount\") AS \"sum_amount\""
+                        + " FROM \"public\".\"expenses\" b"
+                        + " LEFT JOIN \"public\".\"departments\" j1 ON j1.\"id\" = b.\"department_id\""
+                        + " WHERE b.\"status\" = ? GROUP BY j1.\"name\""
+                        + " ORDER BY \"sum_amount\" DESC");
+        assertThat(postgres.parameters()).containsExactly("paid");
+
+        SqlStatement sqlServer = new AggregateBuilder(DatabaseType.SQLSERVER, "ops", "dbo")
+                .aggregate(EXPENSES, spec, resolved);
+        assertThat(sqlServer.sql()).isEqualTo(
+                "SELECT j1.[name] AS [department_id_name],"
+                        + " SUM(b.[amount]) AS [sum_amount]"
+                        + " FROM [ops].[dbo].[expenses] b"
+                        + " LEFT JOIN [ops].[dbo].[departments] j1 ON j1.[id] = b.[department_id]"
+                        + " WHERE b.[status] = ? GROUP BY j1.[name]"
+                        + " ORDER BY [sum_amount] DESC");
+        assertThat(sqlServer.parameters()).containsExactly("paid");
+    }
+
+    @Test
+    void bucketedRelatedGroupOrdersChronologicallyByItsBucket() {
+        AggregateSpec.Group group =
+                new AggregateSpec.Group("order_id", "order_date", DateBucket.MONTH);
+        AggregateSpec spec = new AggregateSpec(List.of(group),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.SUM, "line_total")),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null);
+
+        SqlStatement statement = new AggregateBuilder(DatabaseType.POSTGRESQL, "public")
+                .aggregate(ORDER_ITEMS, spec,
+                        List.of(sameSourceLink(group, LINKED_ORDERS, "id", "order_date")));
+
+        assertThat(statement.sql()).isEqualTo(
+                "SELECT CAST(DATE_TRUNC('month', j1.\"order_date\") AS DATE)"
+                        + " AS \"order_id_order_date_month\","
+                        + " SUM(b.\"line_total\") AS \"sum_line_total\""
+                        + " FROM \"public\".\"order_items\" b"
+                        + " LEFT JOIN \"public\".\"orders\" j1 ON j1.\"id\" = b.\"order_id\""
+                        + " GROUP BY CAST(DATE_TRUNC('month', j1.\"order_date\") AS DATE)"
+                        + " ORDER BY \"order_id_order_date_month\" ASC");
+    }
+
+    @Test
+    void plainGroupsAndFiltersAreQualifiedInsideAJoinStatement() {
+        AggregateSpec.Group status = new AggregateSpec.Group("status", null);
+        AggregateSpec.Group department = new AggregateSpec.Group("department_id", "name", null);
+        AggregateSpec spec = new AggregateSpec(List.of(status, department),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of("status", "paid"), Map.of(), Map.of(), Map.of(), List.of(), null, null);
+
+        SqlStatement statement = new AggregateBuilder(DatabaseType.POSTGRESQL)
+                .aggregate(EXPENSES, spec,
+                        List.of(ResolvedGroup.plain(status),
+                                sameSourceLink(department, DEPARTMENTS, "id", "name")));
+
+        assertThat(statement.sql()).isEqualTo(
+                "SELECT b.\"status\" AS \"status\", j1.\"name\" AS \"department_id_name\","
+                        + " COUNT(*) AS \"count\""
+                        + " FROM \"expenses\" b"
+                        + " LEFT JOIN \"departments\" j1 ON j1.\"id\" = b.\"department_id\""
+                        + " WHERE b.\"status\" = ?"
+                        + " GROUP BY b.\"status\", j1.\"name\" ORDER BY \"count\" DESC");
+    }
+
+    @Test
+    void twoRelatedGroupsOnOneRelationshipColumnShareOneJoin() {
+        AggregateSpec.Group name = new AggregateSpec.Group("department_id", "name", null);
+        AggregateSpec.Group opened =
+                new AggregateSpec.Group("department_id", "opened_on", DateBucket.MONTH);
+        AggregateSpec spec = new AggregateSpec(List.of(name, opened),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null);
+
+        SqlStatement statement = new AggregateBuilder(DatabaseType.POSTGRESQL)
+                .aggregate(EXPENSES, spec,
+                        List.of(sameSourceLink(name, DEPARTMENTS, "id", "name"),
+                                sameSourceLink(opened, DEPARTMENTS, "id", "opened_on")));
+
+        assertThat(statement.sql()).isEqualTo(
+                "SELECT j1.\"name\" AS \"department_id_name\","
+                        + " CAST(DATE_TRUNC('month', j1.\"opened_on\") AS DATE)"
+                        + " AS \"department_id_opened_on_month\", COUNT(*) AS \"count\""
+                        + " FROM \"expenses\" b"
+                        + " LEFT JOIN \"departments\" j1 ON j1.\"id\" = b.\"department_id\""
+                        + " GROUP BY j1.\"name\","
+                        + " CAST(DATE_TRUNC('month', j1.\"opened_on\") AS DATE)"
+                        + " ORDER BY \"department_id_opened_on_month\" ASC");
+    }
+
+    @Test
+    void relatedGroupsSortByOutputNameAndKeepMetricAliases() {
+        AggregateSpec.Group group = new AggregateSpec.Group("department_id", "name", null);
+        AggregateSpec spec = new AggregateSpec(List.of(group),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null),
+                        new AggregateSpec.Metric(AggregateSpec.Function.SUM, "amount")),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(),
+                new AggregateSpec.Sort("department_id_name", QuerySpec.Direction.DESC), null);
+
+        SqlStatement statement = new AggregateBuilder(DatabaseType.POSTGRESQL)
+                .aggregate(EXPENSES, spec, List.of(sameSourceLink(group, DEPARTMENTS, "id", "name")));
+
+        assertThat(statement.sql()).endsWith("ORDER BY \"department_id_name\" DESC");
+        assertThat(new AggregateBuilder(DatabaseType.POSTGRESQL)
+                .metricAliases(EXPENSES, spec, List.of(sameSourceLink(group, DEPARTMENTS, "id", "name"))))
+                .containsExactly("count", "sum_amount");
+    }
+
+    @Test
+    void crossSourcePlansAreRefusedByTheBuilder() {
+        AggregateSpec.Group group = new AggregateSpec.Group("department_id", "name", null);
+        AggregateSpec spec = new AggregateSpec(List.of(group),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null);
+        List<ResolvedGroup> resolved = List.of(new ResolvedGroup(group, "sales", DEPARTMENTS,
+                discoveredColumn(DEPARTMENTS, "id"), discoveredColumn(DEPARTMENTS, "name"), false));
+        AggregateBuilder builder = new AggregateBuilder(DatabaseType.POSTGRESQL);
+
+        assertThatThrownBy(() -> builder.aggregate(EXPENSES, spec, resolved))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("cross-source groups are planned by DataQueryService");
+        assertThatThrownBy(() -> builder.metricAliases(EXPENSES, spec, resolved))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("cross-source groups are planned by DataQueryService");
+    }
+
+    private static ResolvedGroup sameSourceLink(AggregateSpec.Group group, EntityModel target,
+                                                String key, String column) {
+        return new ResolvedGroup(group, "operations", target,
+                discoveredColumn(target, key), discoveredColumn(target, column), true);
+    }
+
+    private static ColumnModel discoveredColumn(EntityModel entity, String name) {
+        return entity.columns().stream()
+                .filter(candidate -> candidate.name().equals(name)).findFirst().orElseThrow();
     }
 
     private static AggregateSpec bucketSpec(DateBucket bucket, AggregateSpec.Sort sort) {

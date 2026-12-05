@@ -336,12 +336,12 @@ public final class DataQueryService {
         SourceSchema schema = schemaCache.get(source);
         EntityModel model = schema.entity(entity);
         AggregateSpec spec = aggregateParameterParser.parse(model, parameters);
-        resolveRelatedGroups(source, model, spec);
+        List<ResolvedGroup> resolved = resolveRelatedGroups(source, model, spec);
         DatabaseType databaseType = databaseType(schema);
         AggregateBuilder builder = new AggregateBuilder(
                 databaseType, schema.catalog(), schema.schema());
-        SqlStatement select = builder.aggregate(model, spec);
-        List<String> metrics = builder.metricAliases(model, spec);
+        SqlStatement select = builder.aggregate(model, spec, resolved);
+        List<String> metrics = builder.metricAliases(model, spec, resolved);
 
         try (Connection connection = registry.get(source).getConnection()) {
             List<Map<String, Object>> rows = executeRows(connection, select, spec.limit());
@@ -352,15 +352,18 @@ public final class DataQueryService {
     }
 
     /**
-     * RG-002: a related group needs the graph to find its link. While the
-     * graph is off (or no resolver was injected) it is refused outright, and
-     * an injected resolver is never consulted; with both the plan is resolved
-     * and validated here, and the query itself still stops at
-     * {@link AggregateBuilder} until related groups gain SQL.
+     * RG-002/RG-003: every group becomes a plan before the builder runs.
+     * Plain groups pass through without touching the graph. A related group
+     * needs the graph to find its link: without it (or without an injected
+     * resolver) the request is refused, and with it the plan is resolved and
+     * handed on, where a same-source link becomes a SQL join. A cross-source
+     * plan still stops at {@link AggregateBuilder} until the two-step read
+     * lands.
      */
-    private void resolveRelatedGroups(String source, EntityModel model, AggregateSpec spec) {
+    private List<ResolvedGroup> resolveRelatedGroups(String source, EntityModel model,
+                                                     AggregateSpec spec) {
         if (spec.groupBy().stream().noneMatch(group -> group.relatedColumn() != null)) {
-            return;
+            return spec.groupBy().stream().map(ResolvedGroup::plain).toList();
         }
         // Same double guard as expand: graph-enabled must hold on its own, so a
         // resolver injected into a graph-disabled service is inert.
@@ -369,7 +372,7 @@ public final class DataQueryService {
             throw new IllegalArgumentException(
                     "grouping by a related table needs graph-enabled: true");
         }
-        resolver.resolve(source, model, spec);
+        return resolver.resolve(source, model, spec);
     }
 
     /**
