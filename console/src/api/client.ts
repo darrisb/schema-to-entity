@@ -66,8 +66,9 @@ export interface ApiClient {
   acceptDrift(source: string, fingerprint: string): Promise<DriftReport>;
   /** Move overlay edits from one id to another after a confirmed rename; returns 204. */
   confirmRename(source: string, from: string, to: string): Promise<void>;
-  /** Asks the LLM-backed endpoint for a validated dashboard spec. */
-  generateDashboard(question: string): Promise<DashboardResult>;
+  /** Asks the LLM-backed endpoint for a validated dashboard spec. A previous
+   * spec turns the question into a follow-up that updates that dashboard. */
+  generateDashboard(question: string, previous?: DashboardSpec | null): Promise<DashboardResult>;
   /** Checked summaries for a spec; null when summaries are off (HTTP 404). */
   summarizeDashboard(spec: DashboardSpec): Promise<DashboardSummaries | null>;
   /** Runs one aggregate widget query by its full URL. */
@@ -139,18 +140,24 @@ async function readDashboardErrorMessage(response: Response): Promise<string> {
 }
 
 /**
- * Asks for a dashboard: POST /api/dashboards/generate with the question.
- * Unlike the other calls, 422 carries the spec errors list, so it builds
- * its message from that body before falling back to the shared one.
+ * Asks for a dashboard: POST /api/dashboards/generate with the question and,
+ * for a follow-up, the current spec as previous. Unlike the other calls, 422
+ * carries the spec errors list, so it builds its message from that body
+ * before falling back to the shared one.
  */
 async function postGenerate(
   fetchImpl: FetchImpl,
   question: string,
+  previous?: DashboardSpec | null,
 ): Promise<DashboardResult> {
+  const payload: { question: string; previous?: DashboardSpec } = { question };
+  if (previous) {
+    payload.previous = previous;
+  }
   const response = await fetchImpl("/api/dashboards/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify(payload),
   });
   if (!response.ok) {
     throw new ApiError(response.status, await readDashboardErrorMessage(response));
@@ -287,8 +294,8 @@ export function createClient(fetchImpl: FetchImpl = fetch): ApiClient {
       return request<void>(fetchImpl, "POST", path, { from, to });
     },
 
-    generateDashboard(question) {
-      return postGenerate(fetchImpl, question);
+    generateDashboard(question, previous) {
+      return postGenerate(fetchImpl, question, previous);
     },
 
     summarizeDashboard(spec) {

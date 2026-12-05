@@ -104,12 +104,13 @@ const PAGE: DataPage = {
 };
 
 /**
- * A fake ApiClient: generateDashboard records the questions and either
- * returns the spec (or {spec: null, errors}) or throws generateError; getJson
- * records the URLs and answers through responses (default: an aggregate
- * result for every URL). summarizeDashboard records the specs and answers
- * through summaries (default: null, i.e. summaries are off). All other
- * methods throw — this screen must not touch them.
+ * A fake ApiClient: generateDashboard records the questions and the previous
+ * spec of each call (null when none was sent) and either returns the spec (or
+ * {spec: null, errors}) or throws generateError; getJson records the URLs and
+ * answers through responses (default: an aggregate result for every URL).
+ * summarizeDashboard records the specs and answers through summaries
+ * (default: null, i.e. summaries are off). All other methods throw — this
+ * screen must not touch them.
  */
 function fakeClient(
   spec: DashboardSpec | null,
@@ -123,10 +124,12 @@ function fakeClient(
 ): {
   client: ApiClient;
   generated: string[];
+  sentPrevious: (DashboardSpec | null)[];
   urls: string[];
   summarySpecs: DashboardSpec[];
 } {
   const generated: string[] = [];
+  const sentPrevious: (DashboardSpec | null)[] = [];
   const urls: string[] = [];
   const summarySpecs: DashboardSpec[] = [];
   const fail = async (): Promise<never> => {
@@ -144,8 +147,9 @@ function fakeClient(
     getDrift: fail,
     acceptDrift: fail,
     confirmRename: fail,
-    generateDashboard: async (question): Promise<DashboardResult> => {
+    generateDashboard: async (question, previous): Promise<DashboardResult> => {
       generated.push(question);
+      sentPrevious.push(previous ?? null);
       if (options.generateError !== undefined) {
         throw options.generateError;
       }
@@ -170,7 +174,7 @@ function fakeClient(
       return (await options.responses(url)) as T;
     },
   };
-  return { client, generated, urls, summarySpecs };
+  return { client, generated, sentPrevious, urls, summarySpecs };
 }
 
 /** Answers an aggregate result for aggregate URLs and a data page for tables. */
@@ -417,6 +421,88 @@ test("successful questions become quick picks, newest first, capped at five", as
   await done();
   assert.deepEqual(fake.generated, ["q4"]);
   assert.equal(questionInput(container).value, "q4");
+});
+
+function newDashboardButton(container: HTMLElement): HTMLElement {
+  const found = container.querySelector<HTMLElement>(
+    "ui-button[data-action='new-dashboard']",
+  );
+  assert.ok(found, "the New dashboard button is on screen");
+  return found;
+}
+
+test("before a dashboard exists the button reads Generate and New dashboard is hidden", () => {
+  const fake = fakeClient(SPEC);
+  const { container } = mount(fake.client);
+
+  assert.equal(generateButton(container).getAttribute("label"), "Generate");
+  assert.equal(newDashboardButton(container).hidden, true);
+});
+
+test("after a dashboard the button reads Update dashboard and the next question sends previous", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  assert.equal(generateButton(container).getAttribute("label"), "Update dashboard");
+  assert.equal(newDashboardButton(container).hidden, false);
+  assert.deepEqual(fake.sentPrevious, [null]);
+
+  await ask(container, done, "add refunds");
+  assert.deepEqual(fake.generated, ["revenue by month", "add refunds"]);
+  assert.deepEqual(fake.sentPrevious, [null, SPEC], "the follow-up carries the current spec");
+  assert.deepEqual(
+    widgetIds(container),
+    ["w1", "w2", "w3", "w4"],
+    "the updated spec replaces the grid",
+  );
+});
+
+test("New dashboard clears the spec so the next question starts fresh", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+  newDashboardButton(container).click();
+  await done();
+
+  assert.deepEqual(widgetIds(container), [], "the results grid is cleared");
+  assert.equal(generateButton(container).getAttribute("label"), "Generate");
+  assert.equal(newDashboardButton(container).hidden, true);
+
+  await ask(container, done, "revenue by month");
+  assert.deepEqual(fake.sentPrevious, [null, null], "no previous is sent after New dashboard");
+});
+
+test("a failed follow-up clears the dashboard and resets the controls", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+  await ask(container, done, "revenue by month");
+
+  const original = fake.client.generateDashboard;
+  let failNext = true;
+  fake.client.generateDashboard = async (question, previous) => {
+    if (failNext) {
+      failNext = false;
+      throw new ApiError(502, "LLM chat failed");
+    }
+    return original(question, previous);
+  };
+
+  await ask(container, done, "add refunds");
+
+  assert.equal(errorArea(container).textContent, "LLM chat failed");
+  assert.deepEqual(widgetIds(container), [], "the old dashboard is cleared with the failure");
+  assert.equal(generateButton(container).getAttribute("label"), "Generate");
+  assert.equal(newDashboardButton(container).hidden, true);
+
+  await ask(container, done, "add refunds again");
+  assert.equal(
+    fake.sentPrevious[fake.sentPrevious.length - 1],
+    null,
+    "the next question starts fresh again",
+  );
 });
 
 /** The ui-card of one spec widget id. */

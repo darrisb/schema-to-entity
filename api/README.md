@@ -780,6 +780,8 @@ curl -X POST http://localhost:8080/api/dashboards/generate \
   -d '{"question": "Show revenue by month for paid invoices"}'
 ```
 
+The body may also carry `previous` — the spec currently on screen — which turns the question into a **follow-up** that refines the dashboard in place ("add refunds", "make it quarterly"). The prompt then includes the previous spec as JSON and the rule to return the **complete updated spec**, keeping the widgets the user did not ask to change with the same ids. A `previous` spec that fails structural validation is ignored — the question is answered as a new one — never rejected.
+
 A validated spec comes back with `200`:
 
 ```json

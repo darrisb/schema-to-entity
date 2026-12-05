@@ -11,8 +11,10 @@ import com.example.dynamicmeta.llm.SchemaSummary;
  * Builds the two chat messages that ask the LLM for a dashboard spec. The
  * system message carries the spec format, the output rules and the compact
  * schema summary of every configured source; the user message is the
- * question itself. The LLM never receives anything else and answers with one
- * JSON object, which {@link DashboardGenerator} validates.
+ * question itself. For a follow-up the system message additionally carries
+ * the previous spec as JSON and the rule to return the complete updated
+ * spec. The LLM never receives anything else and answers with one JSON
+ * object, which {@link DashboardGenerator} validates.
  */
 public final class DashboardPrompt {
 
@@ -60,6 +62,15 @@ public final class DashboardPrompt {
             order_items); sum them there and group by the parent's date with \
             fk->date:month.""";
 
+    /**
+     * The rule sent with a follow-up: the answer is the whole updated
+     * dashboard, and unchanged widgets keep their ids so callers can map
+     * the new spec back onto what they already show.
+     */
+    static final String FOLLOW_UP_RULE = """
+            This is a follow-up. Return the complete updated spec: keep widgets \
+            the user did not ask to change, with the same ids.""";
+
     private final SchemaSummary summary;
     private final Clock clock;
 
@@ -75,8 +86,27 @@ public final class DashboardPrompt {
 
     /** The system message and the question as the two chat messages. */
     public List<LlmChatClient.Message> messages(String question) {
-        return List.of(new LlmChatClient.Message("system", systemText()),
+        return messages(question, null);
+    }
+
+    /**
+     * The two chat messages for a question that refines an existing
+     * dashboard: the system message adds the follow-up rule and the
+     * previous spec as JSON to the regular system text; a null previous
+     * spec is a new question and produces the plain messages.
+     */
+    public List<LlmChatClient.Message> messages(String question, String previousSpecJson) {
+        return List.of(new LlmChatClient.Message("system",
+                        previousSpecJson == null
+                                ? systemText() : followUpSystemText(previousSpecJson)),
                 new LlmChatClient.Message("user", question));
+    }
+
+    /** The system text of a follow-up turn: the regular system text, the
+     * follow-up rule and the previous spec to update as JSON. */
+    public String followUpSystemText(String previousSpecJson) {
+        return systemText() + "\n" + FOLLOW_UP_RULE + "\n"
+                + "The current dashboard spec to update:\n" + previousSpecJson + "\n";
     }
 
     /**

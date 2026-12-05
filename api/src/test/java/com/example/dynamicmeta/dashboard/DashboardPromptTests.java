@@ -146,6 +146,32 @@ class DashboardPromptTests {
         assertThat(messages.get(1).content()).isEqualTo("Show revenue by month.");
     }
 
+    @Test
+    void followUpCarriesThePreviousSpecAndTheRuleInTheSystemMessage() {
+        String previousJson = "{\"title\":\"Revenue overview\",\"widgets\":[]}";
+
+        List<LlmChatClient.Message> messages = prompt.messages("add refunds", previousJson);
+
+        assertThat(messages).hasSize(2);
+        assertThat(messages.get(0).role()).isEqualTo("system");
+        assertThat(messages.get(0).content())
+                .startsWith(prompt.systemText())
+                .contains("This is a follow-up. Return the complete updated spec: keep widgets "
+                        + "the user did not ask to change, with the same ids.")
+                .contains("The current dashboard spec to update:")
+                .contains(previousJson);
+        assertThat(messages.get(1).role()).isEqualTo("user");
+        assertThat(messages.get(1).content()).isEqualTo("add refunds");
+    }
+
+    @Test
+    void noPreviousSpecKeepsThePlainNewQuestionMessages() {
+        List<LlmChatClient.Message> messages = prompt.messages("revenue by month", null);
+
+        assertThat(messages.get(0).content()).isEqualTo(prompt.systemText());
+        assertThat(messages.get(0).content()).doesNotContain("This is a follow-up");
+    }
+
     private static void seed() throws Exception {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL(URL);

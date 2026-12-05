@@ -278,6 +278,31 @@ test("generateDashboard POSTs the question and returns the dashboard result", as
   assert.deepEqual(returned, result);
 });
 
+test("generateDashboard sends previous so the question is a follow-up", async () => {
+  const previous = { title: "Revenue overview", widgets: [] };
+  const { calls, fetchImpl } = stubFetch(() =>
+    jsonResponse({ spec: previous, errors: [], attempts: 1 }),
+  );
+  await createClient(fetchImpl).generateDashboard("make it quarterly", previous);
+
+  assert.deepEqual(JSON.parse(calls[0].body as string), {
+    question: "make it quarterly",
+    previous,
+  });
+});
+
+test("generateDashboard leaves previous out of the body when null or undefined", async () => {
+  const { calls, fetchImpl } = stubFetch(() =>
+    jsonResponse({ spec: null, errors: [], attempts: 1 }),
+  );
+  const client = createClient(fetchImpl);
+  await client.generateDashboard("revenue by month", null);
+  await client.generateDashboard("revenue by month", undefined);
+
+  assert.deepEqual(JSON.parse(calls[0].body as string), { question: "revenue by month" });
+  assert.deepEqual(JSON.parse(calls[1].body as string), { question: "revenue by month" });
+});
+
 test("generateDashboard on 422 throws an ApiError listing the spec errors", async () => {
   const { calls, fetchImpl } = stubFetch(() =>
     jsonResponse(

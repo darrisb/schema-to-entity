@@ -181,6 +181,42 @@ class DashboardGeneratorTests {
         assertThat(client.sent).isEmpty();
     }
 
+    @Test
+    void followUpSendsThePreviousSpecAndTheRule() {
+        DashboardGenerator generator = generator(List.of(VALID_SPEC));
+        DashboardSpec previous = new DashboardSpec("Revenue overview", List.of(
+                new DashboardWidget("w1", "kpi", "Total", "orders:sales", List.of(),
+                        List.of("count"), Map.of(), List.of(), null, null, null,
+                        List.of("count"), null)));
+
+        DashboardGenerator.DashboardResult result = generator.generate(QUESTION, previous);
+
+        assertThat(result.spec()).isNotNull();
+        assertThat(result.attempts()).isEqualTo(1);
+        List<LlmChatClient.Message> sent = client.sent.get(0);
+        assertThat(sent.get(0).role()).isEqualTo("system");
+        assertThat(sent.get(0).content())
+                .contains("This is a follow-up. Return the complete updated spec: keep widgets "
+                        + "the user did not ask to change, with the same ids.")
+                .contains("\"entity\":\"orders:sales\"");
+        assertThat(sent.get(1).role()).isEqualTo("user");
+        assertThat(sent.get(1).content()).isEqualTo(QUESTION);
+    }
+
+    @Test
+    void structurallyInvalidPreviousSpecIsIgnoredAsANewQuestion() {
+        DashboardGenerator generator = generator(List.of(VALID_SPEC));
+        DashboardSpec broken = new DashboardSpec("", List.of());
+
+        DashboardGenerator.DashboardResult result = generator.generate(QUESTION, broken);
+
+        assertThat(result.spec()).isNotNull();
+        assertThat(result.attempts()).isEqualTo(1);
+        List<LlmChatClient.Message> sent = client.sent.get(0);
+        assertThat(sent).hasSize(2);
+        assertThat(sent.get(0).content()).doesNotContain("This is a follow-up");
+    }
+
     private DashboardGenerator generator(List<String> replies) {
         client = new FakeClient(replies);
         return new DashboardGenerator(client, prompt, validator);

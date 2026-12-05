@@ -32,7 +32,7 @@ It only calls Schema to Entity's own `/api/...` endpoints with relative URLs
 
 | Route | What it does |
 | --- | --- |
-| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition — see the Ask section below. |
+| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. While a dashboard is on screen the button reads **Update dashboard** and each further question is sent with the current spec as `previous`, refining the dashboard in place; **New dashboard** clears it so the next question starts fresh. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition — see the Ask section below. |
 | `#/relationships` | Lists proposed relationships grouped by status (from `GET /api/graph`) with Confirm/Reject buttons. Decisions go through `PUT /api/graph/overlay/relationships` (Undo sends status `null`) and Remove through `DELETE /api/graph/overlay/relationships`, then the document reloads. A Refresh button re-fetches (also the escape hatch for a hung request). |
 | `#/links` | Form to assert a manual link between two columns (entity and column pickers are `ui-dropdown`s refilled per selection), plus the list of existing manual links with Remove buttons. Validation is local first, so an invalid pair sends no request. |
 | `#/labels` | Picks an entity, then shows one card per entity/column with Label and Description inputs and Save/Clear pairs wired to `PUT`/`DELETE /api/graph/overlay/labels`. Save is disabled until a field differs from its stored value; a successful write reloads the document. |
@@ -50,6 +50,13 @@ The screen then renders the spec's widgets and runs each widget's query through
 line-chart widgets aggregate, table widgets page rows (25 by default). The LLM
 never produces numbers, HTML or SQL, only the spec, and a spec that does not
 validate is shown as the errors that rejected it.
+
+Once a dashboard is on screen the button reads **Update dashboard**: each
+question is then sent with the current spec as `previous`, and the API returns
+the complete updated spec (unchanged widgets keep their ids), so "add refunds"
+or "make it quarterly" refine the dashboard in place. **New dashboard**
+clears the current spec and the results so the next question starts a fresh
+dashboard.
 
 ### Voice input
 

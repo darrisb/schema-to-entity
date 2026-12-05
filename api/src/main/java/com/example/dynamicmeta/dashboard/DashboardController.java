@@ -32,8 +32,12 @@ public final class DashboardController {
         this.properties = properties;
     }
 
-    /** The request body: the question to answer with a dashboard. */
-    public record GenerateRequest(String question) {
+    /**
+     * The request body: the question to answer with a dashboard, and the
+     * optional current spec to refine. A follow-up sends {@code previous};
+     * a structurally invalid one is ignored and the question treated as new.
+     */
+    public record GenerateRequest(String question, DashboardSpec previous) {
     }
 
     /** The request body: the spec whose widgets should be summarized. */
@@ -44,11 +48,14 @@ public final class DashboardController {
      * Generates the dashboard: {@code 200} with the result when a valid spec
      * was produced, {@code 422} with the errors and the attempt count when
      * the LLM could not, {@code 502} when the chat request itself failed and
-     * {@code 400} for a blank or oversized question.
+     * {@code 400} for a blank or oversized question. A request carrying a
+     * valid {@code previous} spec is a follow-up whose answer updates that
+     * dashboard; an invalid one is ignored and the question answered as new.
      */
     @PostMapping("/generate")
     public ResponseEntity<?> generate(@RequestBody GenerateRequest request) {
-        DashboardGenerator.DashboardResult result = generator.generate(request.question());
+        DashboardGenerator.DashboardResult result =
+                generator.generate(request.question(), request.previous());
         if (result.spec() != null) {
             return ResponseEntity.ok(result);
         }

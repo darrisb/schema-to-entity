@@ -24,6 +24,12 @@
  * one refills the input and generates again. The microphone button comes
  * from speech.ts and is hidden when the runtime has no speech recognition.
  *
+ * FU-001: while a dashboard is on screen the Generate button reads 'Update
+ * dashboard' and every question is sent with the current spec as previous,
+ * so the API answers with the complete updated spec (follow-up generation);
+ * the new 'New dashboard' button clears the current spec and the results,
+ * making the next question start a fresh dashboard again.
+ *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
  */
@@ -99,6 +105,18 @@ export function startAsk(
     void begin(generate);
   });
 
+  /** Clears the current spec so the next question starts a fresh dashboard. */
+  const newButton = document.createElement("ui-button");
+  newButton.setAttribute("label", "New dashboard");
+  newButton.setAttribute("variant", "secondary");
+  newButton.setAttribute("data-action", "new-dashboard");
+  newButton.hidden = true;
+  newButton.addEventListener("click", () => {
+    clearDashboard();
+    clearError();
+    clearStatus();
+  });
+
   const status = document.createElement("ui-text");
   status.setAttribute("data-info", "status");
   status.setAttribute("content", "");
@@ -116,6 +134,7 @@ export function startAsk(
   askRow.className = "ask-controls";
   askRow.appendChild(questionInput);
   askRow.appendChild(generateButton);
+  askRow.appendChild(newButton);
   askRow.appendChild(micButton);
   ask.appendChild(askRow);
   ask.appendChild(quickPicks);
@@ -139,6 +158,14 @@ export function startAsk(
 
   /** The widgets currently on screen, in render order. */
   let dashboard: { widget: DashboardWidget; card: HTMLElement }[] = [];
+
+  /**
+   * The spec currently on screen. Sending it as the previous spec turns the
+   * next question into a follow-up that updates this dashboard; it is null
+   * whenever the results grid is empty (fresh screen, cleared or failed
+   * generate, or the New dashboard button).
+   */
+  let currentSpec: DashboardSpec | null = null;
 
   /** Screen work in flight (generates, widget loads); the queue drains to zero. */
   let inFlight = 0;
@@ -180,10 +207,26 @@ export function startAsk(
     status.setAttribute("content", "");
   }
 
-  /** Clears the results area down to an empty grid. */
+  /** Clears the results area down to an empty grid and forgets the spec. */
   function clearDashboard(): void {
     dashboard = [];
+    currentSpec = null;
+    updateControls();
     results.replaceChildren(gridElement([]));
+  }
+
+  /**
+   * Keeps the controls in step with the dashboard: while a spec is on
+   * screen Generate reads 'Update dashboard' (the question becomes a
+   * follow-up) and New dashboard is offered; otherwise it reads 'Generate'
+   * and New dashboard hides.
+   */
+  function updateControls(): void {
+    generateButton.setAttribute(
+      "label",
+      currentSpec === null ? "Generate" : "Update dashboard",
+    );
+    newButton.hidden = currentSpec === null;
   }
 
   /** Rebuilds the quick-pick row from the remembered questions. */
@@ -337,7 +380,10 @@ export function startAsk(
     showStatus("Building dashboard…");
     clearError();
     try {
-      const result: DashboardResult = await client.generateDashboard(question);
+      const result: DashboardResult = await client.generateDashboard(
+        question,
+        currentSpec,
+      );
       if (result.spec === null) {
         // The LLM could not produce a spec: show the validation errors.
         showError(
@@ -350,6 +396,9 @@ export function startAsk(
       }
       rememberQuestion(question);
       await renderDashboard(result.spec);
+      // The rendered spec is what the next question updates as a follow-up.
+      currentSpec = result.spec;
+      updateControls();
     } catch (error) {
       showError(
         error instanceof ApiError

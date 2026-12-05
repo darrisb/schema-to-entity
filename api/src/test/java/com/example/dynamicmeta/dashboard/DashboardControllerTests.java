@@ -34,6 +34,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestClient;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -225,6 +226,36 @@ class DashboardControllerTests {
                 .andExpect(jsonPath("$.error").value("Widget query failed"));
     }
 
+    @Test
+    void validPreviousSpecTurnsTheRequestIntoAFollowUp() throws Exception {
+        FakeClient client = new FakeClient(List.of(VALID_SPEC));
+        mvc(client)
+                .perform(post("/api/dashboards/generate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"question":"make it quarterly","previous":{"title":"Monthly \
+                                revenue","widgets":[{"id":"w1","type":"kpi","title":"Total",\
+                                "entity":"orders:sales","metrics":["count"],"y":["count"]}]}}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.spec.title").value("Revenue overview"));
+        assertThat(client.sent.get(0).get(0).content())
+                .contains("This is a follow-up")
+                .contains("Monthly revenue");
+    }
+
+    @Test
+    void structurallyInvalidPreviousSpecIsIgnoredNotRejected() throws Exception {
+        FakeClient client = new FakeClient(List.of(VALID_SPEC));
+        mvc(client)
+                .perform(post("/api/dashboards/generate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"question":"add refunds","previous":{"title":"","widgets":[]}}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.spec.title").value("Revenue overview"));
+        assertThat(client.sent.get(0).get(0).content()).doesNotContain("This is a follow-up");
+    }
+
     private MockMvc mvc(LlmChatClient client) {
         DataQueryService dataQueryService = new DataQueryService(registry, cache,
                 new QueryParameterParser(properties), properties);
@@ -242,10 +273,11 @@ class DashboardControllerTests {
                 new DashboardController(generator, summarizer, properties)).build();
     }
 
-    /** A chat client that replays canned answers, or fails on demand. */
+    /** A chat client that replays canned answers, records the messages and fails on demand. */
     private static class FakeClient extends LlmChatClient {
 
         private final List<String> replies;
+        private final List<List<LlmChatClient.Message>> sent = new ArrayList<>();
 
         FakeClient(List<String> replies) {
             super(RestClient.builder().build(), new SchemaToEntityProperties());
@@ -256,6 +288,7 @@ class DashboardControllerTests {
 
         @Override
         public String complete(List<LlmChatClient.Message> messages) {
+            sent.add(List.copyOf(messages));
             return replies.get(calls++);
         }
     }
