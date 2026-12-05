@@ -27,6 +27,7 @@ import com.example.dynamicmeta.dashboard.LlmChatClient;
 import com.example.dynamicmeta.data.DataController;
 import com.example.dynamicmeta.data.DataCorsConfiguration;
 import com.example.dynamicmeta.data.DataQueryService;
+import com.example.dynamicmeta.data.RelatedGroupResolver;
 import com.example.dynamicmeta.data.RelationshipExpander;
 import com.example.dynamicmeta.data.DataSourceDefinitions;
 import com.example.dynamicmeta.data.QueryParameterParser;
@@ -128,10 +129,11 @@ public class SchemaToEntityAutoConfiguration {
             SchemaCache schemaCache,
             QueryParameterParser queryParameterParser,
             SchemaToEntityProperties properties,
-            ObjectProvider<RelationshipExpander> relationshipExpander) {
+            ObjectProvider<RelationshipExpander> relationshipExpander,
+            ObjectProvider<RelatedGroupResolver> relatedGroupResolver) {
         return new DataQueryService(
                 sourceRegistry, schemaCache, queryParameterParser, properties,
-                relationshipExpander::getIfAvailable);
+                relationshipExpander::getIfAvailable, relatedGroupResolver::getIfAvailable);
     }
 
     @Bean
@@ -251,6 +253,19 @@ public class SchemaToEntityAutoConfiguration {
             RelationshipExpander relationshipExpander(SchemaGraphBuilder schemaGraphBuilder,
                     OverlayStore overlayStore) {
                 return new RelationshipExpander(schemaGraphBuilder, overlayStore);
+            }
+
+            /**
+             * RG-002: related aggregate groups resolve through the graph, so
+             * this bean exists exactly where a usable relationship can be
+             * found. The data API takes it optionally and rejects related
+             * groups when the graph is off.
+             */
+            @Bean
+            @ConditionalOnMissingBean
+            RelatedGroupResolver relatedGroupResolver(RelationshipExpander relationshipExpander,
+                    SchemaCache schemaCache) {
+                return new RelatedGroupResolver(relationshipExpander, schemaCache);
             }
 
             @Bean

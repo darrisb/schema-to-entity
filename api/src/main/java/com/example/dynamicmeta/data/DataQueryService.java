@@ -54,6 +54,7 @@ public final class DataQueryService {
     private final Duration queryTimeout;
     private final boolean graphEnabled;
     private final Supplier<RelationshipExpander> relationshipExpander;
+    private final Supplier<RelatedGroupResolver> relatedGroupResolver;
 
     public DataQueryService(SourceRegistry registry,
                             SchemaCache schemaCache,
@@ -66,6 +67,15 @@ public final class DataQueryService {
                             QueryParameterParser queryParameterParser,
                             SchemaToEntityProperties properties,
                             Supplier<RelationshipExpander> relationshipExpander) {
+        this(registry, schemaCache, queryParameterParser, properties, relationshipExpander,
+                () -> null);
+    }
+
+    public DataQueryService(SourceRegistry registry, SchemaCache schemaCache,
+                            QueryParameterParser queryParameterParser,
+                            SchemaToEntityProperties properties,
+                            Supplier<RelationshipExpander> relationshipExpander,
+                            Supplier<RelatedGroupResolver> relatedGroupResolver) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.schemaCache = Objects.requireNonNull(schemaCache, "schemaCache");
         this.queryParameterParser = Objects.requireNonNull(queryParameterParser,
@@ -77,6 +87,8 @@ public final class DataQueryService {
         this.graphEnabled = properties.isGraphEnabled();
         this.relationshipExpander = Objects.requireNonNull(relationshipExpander,
                 "relationshipExpander");
+        this.relatedGroupResolver = Objects.requireNonNull(relatedGroupResolver,
+                "relatedGroupResolver");
     }
 
     /**
@@ -324,6 +336,7 @@ public final class DataQueryService {
         SourceSchema schema = schemaCache.get(source);
         EntityModel model = schema.entity(entity);
         AggregateSpec spec = aggregateParameterParser.parse(model, parameters);
+        resolveRelatedGroups(source, model, spec);
         DatabaseType databaseType = databaseType(schema);
         AggregateBuilder builder = new AggregateBuilder(
                 databaseType, schema.catalog(), schema.schema());
@@ -336,6 +349,24 @@ public final class DataQueryService {
                     .map(AggregateSpec.Group::outputName).toList();
             return new AggregateResult(groups, metrics, rows);
         }
+    }
+
+    /**
+     * RG-002: a related group needs the graph to find its link. Without the
+     * resolver (graph off) it is refused outright; with it the plan is
+     * resolved and validated here, and the query itself still stops at
+     * {@link AggregateBuilder} until related groups gain SQL.
+     */
+    private void resolveRelatedGroups(String source, EntityModel model, AggregateSpec spec) {
+        if (spec.groupBy().stream().noneMatch(group -> group.relatedColumn() != null)) {
+            return;
+        }
+        RelatedGroupResolver resolver = relatedGroupResolver.get();
+        if (resolver == null) {
+            throw new IllegalArgumentException(
+                    "grouping by a related table needs graph-enabled: true");
+        }
+        resolver.resolve(source, model, spec);
     }
 
     /**
