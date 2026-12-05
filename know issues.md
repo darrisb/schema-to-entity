@@ -290,6 +290,42 @@ dependency bump.
 until then, use an appropriately supported commercial Spring Boot 3.5 distribution or
 accept and manage the lifecycle risk explicitly.
 
+### 16. Dashboard questions go to the configured LLM server, and a valid spec can still measure the wrong thing
+
+**Impact:** Generating a dashboard (`POST /api/dashboards/generate`) sends two things to
+`schema-to-entity.dashboard-llm-url`: the user's question, and the compact schema summary
+of every configured source — table and column names, overlay labels and descriptions.
+No row data and no sampled values are sent (the prompt never uses `values=true`), but the
+schema structure itself may be sensitive. Anyone who can reach the endpoint can make the
+server send that content to the configured server, and the endpoint has no authentication
+of its own — like the rest of the admin API (issues 8, 9, 11, 13, 14). Use a **local or
+otherwise trusted** LLM server; the demo defaults to `http://localhost:8080/v1`
+(`DASHBOARD_LLM_URL`) precisely so nothing leaves the machine.
+
+**Mitigations in place:**
+
+| Control | Setting / Mechanism | Default |
+|---|---|---|
+| Toggle | `schema-to-entity.dashboard-enabled` (also requires `llm-enabled`) | `false` |
+| No row data | The prompt sends only the schema summary (names, labels, descriptions) and the question; sampled values are never included | always on |
+| Spec only | The LLM returns a JSON spec; it never produces numbers, HTML or SQL | always on |
+| Validation | Every widget is turned into the parameter map the data endpoints receive and run through the real parsers against the cached schema before the spec is served; a second failed answer returns `422` with the errors | always on |
+| Read-only | Widgets fetch later through the normal read-only data API; nothing in the dashboard path writes to a source | always on |
+| Secret redaction | The API key is redacted from chat error messages | always on |
+
+**What remains — two things:**
+
+1. **No authentication.** Put authentication in front of the dashboard endpoint before any
+   non-local deployment, as for `/api/data/**` and `/api/llm/**`.
+2. **A valid spec can still be the wrong metric.** Validation proves a widget's query *can*
+   run — the entity, columns, filters and output names all exist — not that it measures what
+   the question meant. The LLM can, for example, answer "revenue" by counting **unpaid**
+   invoices or summing the wrong column, and the spec passes. The dashboard then faithfully
+   displays an incorrect number, which is worse than an error because nothing flags it.
+   A planned **metrics layer** — semantic definitions of metrics (revenue, active users,
+   …) attached to entities and columns, which the LLM picks from instead of composing
+   its own group/metric pairs — is how this will be addressed.
+
 ## Caveats on the above
 
 The repo has no Hibernate dependency. All Hibernate findings (issue 1, and the successful

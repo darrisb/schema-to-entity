@@ -2,15 +2,19 @@
 
 A plain TypeScript + Vite single-page app with **no framework** (no Angular,
 React or Vue). It renders native Web Components (`ui-button`, `ui-card`,
-`ui-text`, `ui-input`, `ui-dropdown`, `ui-table`) from the vendored
-`@visual-ui/*` packages in [`vendor/`](vendor/README.md). The app is a hash
-router (`src/router.ts`) over five screens, each owning a folder under `src/`
+`ui-text`, `ui-input`, `ui-dropdown`, `ui-table`, `ui-kpi`, `ui-bar-chart`,
+`ui-line-chart`) from the vendored `@visual-ui/*` packages in
+[`vendor/`](vendor/README.md). The app is a hash
+router (`src/router.ts`) over six screens, each owning a folder under `src/`
 with its logic split so the pure parts are testable without a browser:
 
 - `<screen>/model.ts` — data shaping and validation, no DOM.
 - `<screen>/screen.ts` — thin controller: fetch, wire events, build elements.
 - `relationships/view.ts` — element building for that screen (the only screen
   that splits rendering out of `screen.ts`).
+- `dashboard/spec.ts`, `dashboard/render.ts` and `dashboard/speech.ts` — pure
+  widget-URL building and row shaping, widget element building, and the
+  microphone button of the Ask screen.
 - `<screen>/__tests__/` — `node:test` suites; DOM tests run under happy-dom
   through `src/test-support/dom.ts`.
 
@@ -28,11 +32,65 @@ It only calls Schema to Entity's own `/api/...` endpoints with relative URLs
 
 | Route | What it does |
 | --- | --- |
+| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition — see the Ask section below. |
 | `#/relationships` | Lists proposed relationships grouped by status (from `GET /api/graph`) with Confirm/Reject buttons. Decisions go through `PUT /api/graph/overlay/relationships` (Undo sends status `null`) and Remove through `DELETE /api/graph/overlay/relationships`, then the document reloads. A Refresh button re-fetches (also the escape hatch for a hung request). |
 | `#/links` | Form to assert a manual link between two columns (entity and column pickers are `ui-dropdown`s refilled per selection), plus the list of existing manual links with Remove buttons. Validation is local first, so an invalid pair sends no request. |
 | `#/labels` | Picks an entity, then shows one card per entity/column with Label and Description inputs and Save/Clear pairs wired to `PUT`/`DELETE /api/graph/overlay/labels`. Save is disabled until a field differs from its stored value; a successful write reloads the document. |
 | `#/data` | Read-only browser for the data API. Pick an entity, and a `ui-table` pages and sorts its rows (`GET /api/data/{source}/{entity}`); the table's own page-change and sort-change events drive the queries. The screen never mutates rows. |
 | `#/drift` | Shows `GET /api/graph/drift` as one card per source: status, last check, and changes grouped by severity (breaking/review/additive). "Check now" re-reads, "Accept as baseline" (confirm-guarded) and "Confirm rename" act through the drift endpoints, then re-check. |
+
+## The Ask screen
+
+The Ask screen never runs a query of its own beyond the read-only data API: it
+sends the question to `POST /api/dashboards/generate`, and the API asks the
+configured LLM for a dashboard spec (JSON describing widgets and the aggregate
+query behind each), validates that spec against the real schema and returns it.
+The screen then renders the spec's widgets and runs each widget's query through
+`GET /api/data/{source}/{entity}` or `/aggregate` — kpi, bar-chart and
+line-chart widgets aggregate, table widgets page rows (25 by default). The LLM
+never produces numbers, HTML or SQL, only the spec, and a spec that does not
+validate is shown as the errors that rejected it.
+
+### Voice input
+
+The 🎤 Speak button uses the browser's built-in speech recognition
+(`SpeechRecognition` / `webkitSpeechRecognition`). That API:
+
+- is only available on **localhost or https** — an http origin other than
+  localhost has no microphone access;
+- is implemented in **Chrome and Edge**; Firefox and Safari do not offer it,
+  and neither does the happy-dom test DOM, so the button is simply hidden
+  when recognition is unavailable (the screen keeps its layout).
+
+The button listens once and puts the final transcript in the question box,
+which then generates like a typed question. The console holds no audio and no
+transcripts: recognition happens entirely in the browser.
+
+### Pointing the dashboard LLM at a local llama.cpp server
+
+The console only talks to the Schema to Entity API; which LLM answers the
+questions is **API configuration** (`schema-to-entity.dashboard-llm-*`, see
+api/README.md, "Dashboards"). The demo defaults it to
+`http://localhost:8080/v1` and sends the question plus the schema summary
+(table and column names, labels, descriptions — no row data) there, so use a
+local or otherwise trusted server. With llama.cpp:
+
+```bash
+llama-server -m your-model.gguf --port 8080   # serves the OpenAI-compatible /v1 API
+```
+
+The demo's `application.yml` picks the settings up from environment variables,
+so nothing needs editing for the default:
+
+- `DASHBOARD_LLM_URL` (default `http://localhost:8080/v1`) — base URL of any
+  OpenAI-compatible chat completions server (llama.cpp, vLLM, Ollama, OpenAI).
+- `DASHBOARD_LLM_MODEL` — optional model name sent with each request.
+- `DASHBOARD_LLM_API_KEY` — optional bearer token.
+
+Under docker-compose the API runs in a container, so the compose file points
+`DASHBOARD_LLM_URL` at the host via `http://host.docker.internal:8080/v1` by
+default; run `llama-server` on the host port 8080 or set the variable to your
+server's address.
 
 ## Running in Docker
 
@@ -100,4 +158,4 @@ including the Docker build. To upgrade (also documented in
 4. Run `npm install` in `console/` (refreshes `package-lock.json`), then
    `npm test` and `npm run build` here to verify.
 
-The currently vendored version is **0.2.0**.
+The currently vendored version is **0.3.0**.
