@@ -39,6 +39,8 @@ public class DashboardGenerator {
 
     private static final Logger log = LoggerFactory.getLogger(DashboardGenerator.class);
     private static final int MAX_REPLY_ERROR_LENGTH = 200;
+    private static final java.util.regex.Pattern THINKING = java.util.regex.Pattern.compile(
+            "<think>.*?</think>", java.util.regex.Pattern.DOTALL | java.util.regex.Pattern.CASE_INSENSITIVE);
 
     private final LlmChatClient client;
     private final DashboardPrompt prompt;
@@ -134,7 +136,9 @@ public class DashboardGenerator {
      * them. Null when the reply holds no braces at all.
      */
     static String extractJsonObject(String reply) {
-        String text = reply == null ? "" : reply.strip();
+        // Reasoning models (Qwen, DeepSeek) may put their thinking before the
+        // answer; braces inside it must not be mistaken for the spec.
+        String text = THINKING.matcher(reply == null ? "" : reply).replaceAll("").strip();
         int start = text.indexOf('{');
         int end = text.lastIndexOf('}');
         if (start < 0 || end <= start) {

@@ -217,4 +217,13 @@ class DashboardGeneratorTests {
                     + "paid_on date, amount numeric(10,2), status varchar(20))");
         }
     }
+
+    @Test
+    void thinkingBeforeTheAnswerIsIgnored() {
+        String reply = "<think>The user wants {revenue}; maybe {a chart}.</think>\n"
+                + "{\"title\": \"T\", \"widgets\": []}";
+
+        assertThat(DashboardGenerator.extractJsonObject(reply))
+                .isEqualTo("{\"title\": \"T\", \"widgets\": []}");
+    }
 }

@@ -390,4 +390,19 @@ class DashboardSpecValidatorStructureTests {
                 "w2: table must not have groupBy",
                 "w2: table must have between 1 and 12 fields, found 0");
     }
+
+    @Test
+    void filterKeysMustCarryAnOperatorPrefix() {
+        DashboardWidget base = kpi("w1", "Total");
+        DashboardWidget widget = new DashboardWidget(base.id(), base.type(), base.title(),
+                base.entity(), base.groupBy(), base.metrics(),
+                Map.of("eq.status", "paid", "limit", "5000"), base.fields(), base.sort(),
+                base.limit(), base.x(), base.y(), base.format());
+
+        DashboardValidationResult result = DashboardSpecValidator.validateStructure(
+                new DashboardSpec("Overview", List.of(widget)));
+
+        assertThat(result.errors()).singleElement().asString()
+                .startsWith("w1: filter 'limit' must be operator.column");
+    }
 }

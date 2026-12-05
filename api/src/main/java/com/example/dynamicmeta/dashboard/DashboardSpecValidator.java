@@ -34,6 +34,12 @@ public final class DashboardSpecValidator {
     private static final int MAX_TITLE_LENGTH = 120;
     private static final int MAX_WIDGETS = 8;
     private static final Pattern ID_PATTERN = Pattern.compile("[a-z0-9_-]{1,32}");
+    /**
+     * Filter keys must carry an operator prefix, so a spec can never slip a
+     * reserved parameter such as limit, group or fields in through filters.
+     */
+    private static final Pattern FILTER_KEY_PATTERN =
+            Pattern.compile("(eq|neq|gt|gte|lt|lte|contains|isnull)\\.[^.\\s]+");
     private static final int MAX_METRIC_OUTPUTS = 5;
     private static final int MAX_FIELDS = 12;
     private static final int MAX_LIMIT = 100;
@@ -256,6 +262,13 @@ public final class DashboardSpecValidator {
         if (widget.filters().size() > MAX_FILTERS) {
             errors.add(prefix + ": at most " + MAX_FILTERS + " filters are allowed, found "
                     + widget.filters().size());
+        }
+        for (String key : widget.filters().keySet()) {
+            if (key == null || !FILTER_KEY_PATTERN.matcher(key).matches()) {
+                errors.add(prefix + ": filter '" + key + "' must be operator.column, for example"
+                        + " eq.status or gte.created_at (operators: eq, neq, gt, gte, lt, lte,"
+                        + " contains, isnull)");
+            }
         }
         switch (widget.type() == null ? "" : widget.type()) {
             case DashboardWidget.TYPE_KPI -> validateKpi(widget, prefix, errors);
