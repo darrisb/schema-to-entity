@@ -760,7 +760,7 @@ Every successful data API response (`/api/data/**`) carries the `X-Schema-Versio
 
 ## Dashboards (ask a question)
 
-The `com.example.dynamicmeta.dashboard` package adds an ask-a-question endpoint: the caller sends a natural-language question, the configured LLM answers with a **dashboard spec** — a JSON description of widgets and the aggregate query behind each — and the API validates that spec against the cached schema before returning it. The LLM never produces numbers or HTML, only a spec, and every number a dashboard shows later comes from the normal read-only data API.
+The `com.example.dynamicmeta.dashboard` package adds an ask-a-question endpoint: the caller sends a natural-language question, the configured LLM answers with a **dashboard spec** — a JSON description of widgets and the aggregate query behind each — and the API validates that spec against the cached schema before returning it. The LLM never produces numbers or HTML, only a spec, and every number a dashboard shows later comes from the normal read-only data API. A question may carry the spec currently on screen as `previous`, turning it into a follow-up that updates that dashboard, and an optional second endpoint turns a finished spec's widget queries into checked per-widget **data summaries** (`dashboard-summaries-enabled`).
 
 ```yaml
 schema-to-entity:
@@ -770,7 +770,7 @@ schema-to-entity:
   dashboard-enabled: true  # off by default, like every LLM feature
 ```
 
-### Endpoint
+### Endpoints
 
 #### `POST /api/dashboards/generate` — question in, spec out
 
@@ -790,6 +790,7 @@ A validated spec comes back with `200`:
     "title": "Revenue by month",
     "widgets": [
       { "id": "w1", "type": "line-chart", "title": "Revenue by month",
+        "description": "Invoice amounts of paid invoices only, by invoice month",
         "entity": "billing:invoices",
         "groupBy": ["created_at:month"],
         "metrics": ["sum:amount"],
@@ -851,6 +852,7 @@ The server validates the spec with the same validator, runs every widget query i
   "title": "Revenue overview",
   "widgets": [
     { "id": "w1", "type": "kpi", "title": "Revenue by month",
+      "description": "Paid invoices only, cancelled orders excluded",
       "entity": "billing:invoices",
       "groupBy": ["created_at:month"],
       "metrics": ["sum:amount", "count"],
@@ -872,8 +874,9 @@ The server validates the spec with the same validator, runs every widget query i
 | `id` | Widget id, `[a-z0-9_-]{1,32}`, unique in the spec. |
 | `type` | `kpi`, `bar-chart`, `line-chart` or `table`. |
 | `title` (widget) | Widget title, required, at most 120 characters. |
+| `description` | Optional. One or two sentences of plain text, at most 300 characters: what the widget measures and which rows are included or excluded ("Paid invoices only, cancelled orders excluded"). The prompt asks the LLM for it and forbids numbers in it; the console shows it under the card title. |
 | `entity` | `source:entity`, resolved against the cached schema of the named source. |
-| `groupBy` | Aggregate groups, exactly as the aggregate endpoint's `group` parameter accepts; empty for kpi totals and tables. A bucket group `column:month` buckets a date or timestamp column (buckets: `day`, `month`, `quarter`, `year`) — see "Date grouping" below. |
+| `groupBy` | Aggregate groups, exactly as the aggregate endpoint's `group` parameter accepts; empty for kpi totals and tables. A bucket group `column:month` buckets a date or timestamp column (buckets: `day`, `month`, `quarter`, `year`) — see "Date grouping" below. A related group `fk_column->target_column[:bucket]` groups by a column of a linked table and outputs `fk_column_target_column[_bucket]` (`department_id->name` → `department_id_name`) — see "Related groups" below. |
 | `metrics` | Aggregate metrics (`count`, `count:column`, `sum:column`, `avg:column`, `min:column`, `max:column`), exactly as the endpoint's `metric` parameter accepts; empty for tables. |
 | `filters` | At most 10 filters, the same `prefix.column` keys and value conversion the aggregate endpoint accepts. |
 | `fields` | Tables only: 1–12 columns to show. |
@@ -883,14 +886,14 @@ The server validates the spec with the same validator, runs every widget query i
 | `y` | Chart and kpi output names of metrics — a metric is `function_column` (`sum_amount`), plain `count` is `count`. A kpi needs exactly one `y`, a bar-chart exactly one, a line-chart between 1 and 5. |
 | `format` | Display hint only: `number`, `currency` or `percent`. |
 
-Output names follow the aggregate endpoint, so a widget's `x`/`y` are the column names the query's rows actually carry: a kpi with `metrics: ["sum:amount"]` shows `y: ["sum_amount"]`.
+Output names follow the aggregate endpoint, so a widget's `x`/`y` are the column names the query's rows actually carry: a kpi with `metrics: ["sum:amount"]` shows `y: ["sum_amount"]`, and a chart grouping by `department_id->name` shows `x: "department_id_name"`.
 
 ### Validation rules
 
 Validation runs in two stages and collects every problem instead of stopping at the first, so the messages can be sent back to the LLM:
 
-1. **Structure** — the shape above: required fields, widget types, formats, id pattern and uniqueness, widget and title lengths, widget count, limits, filter count and the per-type rules (a kpi needs at least one metric, no `fields` and exactly one `y`; a bar-chart or line-chart needs at least one group, one metric and an `x`; a table has no `metrics` or `groupBy` and 1–12 `fields`).
-2. **Query** — each widget's query is checked against the cached schema. The widget is turned into the same parameter map the data endpoints receive (comma-joined `group`, `metric` and `fields`, every filter under its own key, then `sort` and `limit`) and run through the very parsers those endpoints use, so **a valid spec is exactly a query the data API accepts**: an unknown entity, column, bucket or filter value, too many filters or a bad value conversion all fail with the endpoint's own messages. Chart `x`/`y` names must match the output names the query would actually return, resolved through the same aggregate builder the endpoint uses.
+1. **Structure** — the shape above: required fields, widget types, formats, id pattern and uniqueness, widget, title and description lengths, widget count, limits, filter count and the per-type rules (a kpi needs at least one metric, no `fields` and exactly one `y`; a bar-chart or line-chart needs at least one group, one metric and an `x`; a table has no `metrics` or `groupBy` and 1–12 `fields`).
+2. **Query** — each widget's query is checked against the cached schema. The widget is turned into the same parameter map the data endpoints receive (comma-joined `group`, `metric` and `fields`, every filter under its own key, then `sort` and `limit`) and run through the very parsers those endpoints use, so **a valid spec is exactly a query the data API accepts**: an unknown entity, column, bucket or filter value, too many filters or a bad value conversion all fail with the endpoint's own messages. Chart `x`/`y` names must match the output names the query would actually return, resolved through the same aggregate builder the endpoint uses. A related group resolves through the same graph resolver the aggregate endpoint uses — a proposed link, a missing target column or a non-combinable cross-source metric is reported as a widget error, and with the graph unavailable related groups fail exactly as they do on the endpoint.
 
 If the first answer fails, every error is sent back to the LLM for exactly one correcting turn; a second failure ends with `422` and the errors. Nothing from the question or the model is ever turned into SQL: widget text only flows through these parameter maps, and values are JDBC bound parameters.
 
@@ -906,7 +909,7 @@ If the first answer fails, every error is sent back to the LLM for exactly one c
 | `schema-to-entity.dashboard-llm-timeout` | `300s` | Connect and read timeout of the chat request. Local reasoning models can need minutes on a large question; a timeout is reported as "The model did not answer within N seconds". |
 | `schema-to-entity.dashboard-llm-disable-thinking` | `false` | Sends `chat_template_kwargs: {enable_thinking: false}` so reasoning models (Qwen-style templates on llama.cpp or vLLM) answer without a thinking phase. Much faster; leave off for servers that reject unknown request fields. |
 
-**Security:** everything about a generation leaves the machine — the prompt sends the question plus the schema summary of every configured source (table and column names, overlay labels and descriptions; never row data or sampled values) to `dashboard-llm-url`, so use a local or otherwise trusted LLM server. The endpoint has no authentication or CORS mapping of its own, like the other admin endpoints, and is registered only when `dashboard-enabled` and `llm-enabled` are true. Validation checks that a widget's query *can* run, not that it measures what the question meant — the LLM can still pick the wrong metric (counting unpaid invoices as revenue, say) even when the spec is valid; see Known Issues #16.
+**Security:** everything about a generation leaves the machine — the prompt sends the question plus the schema summary of every configured source (table and column names, overlay labels and descriptions; never row data or sampled values) to `dashboard-llm-url`, so use a local or otherwise trusted LLM server. A follow-up additionally sends the previous spec (a description of those same tables and queries). The summary endpoint sends each widget's title, description and its **aggregated facts** — the labels and numbers the server computed from the widget's own rows, never the rows themselves — and a sentence mentioning a number no fact backs is dropped before it is returned. The endpoint has no authentication or CORS mapping of its own, like the other admin endpoints, and is registered only when `dashboard-enabled` and `llm-enabled` are true. Validation checks that a widget's query *can* run, not that it measures what the question meant — the LLM can still pick the wrong metric (counting unpaid invoices as revenue, say) even when the spec is valid, and the summary number check cannot catch that; see Known Issues #16.
 
 ## LLM and assistant access
 
@@ -974,7 +977,7 @@ For “What were total sales by status last month?”, the assistant calculates 
 }
 ```
 
-The equivalent HTTP endpoint is `GET /api/data/{source}/{entity}/aggregate`, using `group=status`, `metric=sum:total`, `gte.created_at=...`, `lt.created_at=...`, `sort=-sum_total` and `limit=100`. Aggregate metrics are `count`, `count:column`, `sum:column`, `avg:column`, `min:column` and `max:column`; the implementation checks that each function is valid for the cached column type. `count` produces the alias `count`, while `count:column` produces `count_<column>` (for example, `count:status` produces `count_status`). A group may also bucket a date or timestamp column into a period — see “Date grouping” below.
+The equivalent HTTP endpoint is `GET /api/data/{source}/{entity}/aggregate`, using `group=status`, `metric=sum:total`, `gte.created_at=...`, `lt.created_at=...`, `sort=-sum_total` and `limit=100`. Aggregate metrics are `count`, `count:column`, `sum:column`, `avg:column`, `min:column` and `max:column`; the implementation checks that each function is valid for the cached column type. `count` produces the alias `count`, while `count:column` produces `count_<column>` (for example, `count:status` produces `count_status`). A group may also bucket a date or timestamp column into a period — see “Date grouping” below — or read a column of a linked table as `fk_column->target_column` — see “Related groups” below.
 
 Normal and aggregate queries accept `eq.<column>`, `neq.<column>`, `contains.<column>`, `isnull.<column>`, `gt.<column>`, `gte.<column>`, `lt.<column>` and `lte.<column>` filters. `isnull` takes `true` or `false`; range filters are limited to number, date and timestamp columns. Normal row queries also support `fields`, `sort`, `limit`, `offset`, `total` and `expand`. See “Query parameters” above for the paging limits.
 
@@ -1005,6 +1008,81 @@ GET /api/data/billing/invoices/aggregate?group=created_at:month&metric=sum:amoun
   ]
 }
 ```
+
+### Related groups
+
+An aggregate group may also read a **column of a linked table**, written
+`group=fk_column->target_column` — expenses grouped by the department's name instead of a
+department id, order items grouped by their order's date. The link column `fk_column` is
+resolved against the queried entity like any group; the `target_column` is resolved against
+the **target table's** cached schema, case-insensitively, so hidden target columns are
+invisible here as everywhere else. A date bucket attaches to the whole token —
+`group=order_id->order_date:month` — and buckets the target column; the link column itself
+cannot carry a bucket, and at most one `->` is allowed per token. In a request URL the `>`
+should be percent-encoded (`department_id-%3Ename`); browser clients such as
+`URLSearchParams` encode it automatically.
+
+Only established links can carry a group: a **declared foreign key** or a **confirmed**
+relationship (accepted on the Relationships screen or asserted on the Links screen) — the
+same `data/RelationshipExpander.resolve` row expansion follows. A proposed or rejected link
+is refused with a message pointing at the Relationships screen. Related groups need
+`graph-enabled: true`; without the graph the request fails ("grouping by a related table
+needs graph-enabled: true").
+
+A related group's **output name** is `fk_column + '_' + target_column`, plus a final
+`_bucket` when bucketed — the link column keeps the entity's discovered spelling, the target
+column and bucket are lower-cased: `department_id->name` returns `department_id_name`,
+`order_id->order_date:month` returns `order_id_order_date_month`. That name is what the
+`groups` metadata, the rows, `sort` and a dashboard widget's `x` use, and a bucket value is
+the first day of its period exactly as for a plain bucket. The demo's 2025 approved expenses
+by department name (compare `db/seed/answer-key.md`):
+
+```http
+GET /api/data/operations/expenses/aggregate?group=department_id-%3Ename&metric=sum:amount&eq.status=approved&gte.expense_date=2025-01-01&lt.expense_date=2026-01-01
+```
+
+```json
+{
+  "groups": ["department_id_name"],
+  "metrics": ["sum_amount"],
+  "rows": [
+    { "department_id_name": "IT", "sum_amount": 720798.60 },
+    { "department_id_name": "Marketing", "sum_amount": 662660.60 },
+    { "department_id_name": "Warehouse", "sum_amount": 649651.04 }
+  ]
+}
+```
+
+**Same source: one SQL LEFT JOIN.** When the target table lives in the same source, the
+query stays a single statement: the base table is aliased, one `LEFT JOIN` is added per
+distinct link column against the linked table's key, and the group selects the joined column
+(or its SQL bucket expression) as its output name. As with any left join, rows whose link
+matches nothing — a null key or a missing target row — land together in one null group.
+
+**Cross source: a two-step read.** SQL cannot join across databases, so a group whose target
+lives in another source runs in two steps with the merge in Java:
+
+1. the base database runs the same aggregate with the cross-source group rewritten to a
+   plain group on its **link column** (plain and same-source joined groups ride along
+   unchanged); the requested `limit` cannot apply before the merge, so step 1 runs
+   uncapped;
+2. the target column is looked up in the target source for the distinct non-null link
+   values, 500 keys per `IN` statement; a bucketed group truncates each looked-up date to
+   the first day of its bucket in Java, so the merge groups exactly what a SQL bucket
+   would have.
+
+`CrossSourceGroupMerger` then replaces each link value with its target value (unmatched keys
+become the null group), merges rows whose groups are now equal — `count` and `sum` add,
+`min` and `max` keep their extremes — and applies the requested `sort` (any output name,
+nulls last ascending like the SQL default) and `limit`. What this cannot do follows from
+recombining per-database parts:
+
+- `avg` is refused, because an average cannot be rebuilt from partial averages: "avg cannot
+  be combined across databases; use sum and count".
+- more than **5,000** step-1 base groups are refused before anything crosses databases
+  ("too many groups to combine across databases; add a filter") — the cap counts distinct
+  link values, not merged rows, so a high-cardinality link column that would merge into few
+  final groups can still hit it; filter the base query instead.
 
 ### Compact schema summary
 
