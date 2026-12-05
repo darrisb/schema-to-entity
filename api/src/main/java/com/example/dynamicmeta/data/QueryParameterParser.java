@@ -61,6 +61,10 @@ import com.example.dynamicmeta.SchemaToEntityProperties;
  * cannot be converted are rejected with {@link IllegalArgumentException}
  * naming the offending column or parameter. The parser only describes a
  * read-only query; it never generates INSERT, UPDATE, DELETE or DDL.
+ * <p>
+ * {@link #convertFilterValue(ColumnModel, String, String)} exposes these same
+ * conversion rules so a related filter ({@code fk_column->target_column})
+ * converts its value exactly like a normal one against the target column.
  */
 public final class QueryParameterParser {
 
@@ -207,7 +211,7 @@ public final class QueryParameterParser {
                                     Map<String, Object> filters, String requestedColumn,
                                     String rawValue) {
         ColumnModel column = resolveColumn(columns, entity, requestedColumn);
-        if (filters.put(column.name(), convert(column, rawValue)) != null) {
+        if (filters.put(column.name(), convertFilterValue(column, "neq", rawValue)) != null) {
             throw new IllegalArgumentException(
                     "Duplicate filter for column '" + column.name() + "'");
         }
@@ -217,7 +221,7 @@ public final class QueryParameterParser {
                               Map<String, Boolean> nullChecks, String requestedColumn,
                               String rawValue) {
         ColumnModel column = resolveColumn(columns, entity, requestedColumn);
-        Boolean isNull = parseBoolean(column, rawValue.trim());
+        Boolean isNull = parseBoolean(column.name(), rawValue.trim());
         if (nullChecks.put(column.name(), isNull) != null) {
             throw new IllegalArgumentException(
                     "Duplicate filter for column '" + column.name() + "'");
@@ -229,18 +233,14 @@ public final class QueryParameterParser {
                           int otherFilterCount, QuerySpec.RangeOperator operator,
                           String requestedColumn, String rawValue) {
         ColumnModel column = resolveColumn(columns, entity, requestedColumn);
-        if (column.category() != ColumnCategory.NUMBER
-                && column.category() != ColumnCategory.DATE
-                && column.category() != ColumnCategory.TIMESTAMP) {
-            throw new IllegalArgumentException("Range filter is only supported for NUMBER, DATE "
-                    + "and TIMESTAMP columns, not '" + column.name() + "'");
-        }
+        Object value = convertFilterValue(column,
+                operator.name().toLowerCase(Locale.ROOT), rawValue);
         String key = operator.name() + "\u0000" + column.name().toLowerCase(Locale.ROOT);
         if (!rangeKeys.add(key)) {
             throw new IllegalArgumentException(
                     "Duplicate filter for column '" + column.name() + "'");
         }
-        ranges.add(new QuerySpec.RangeFilter(column.name(), operator, convert(column, rawValue)));
+        ranges.add(new QuerySpec.RangeFilter(column.name(), operator, value));
         if (otherFilterCount + ranges.size() > MAX_FILTERS) {
             throw filterLimit();
         }
@@ -259,7 +259,7 @@ public final class QueryParameterParser {
                            Map<String, Object> equals, Map<String, String> contains,
                            String requestedColumn, String rawValue) {
         ColumnModel column = resolveColumn(columns, entity, requestedColumn);
-        if (equals.put(column.name(), convert(column, rawValue)) != null) {
+        if (equals.put(column.name(), convertFilterValue(column, "eq", rawValue)) != null) {
             throw new IllegalArgumentException(
                     "Duplicate filter for column '" + column.name() + "'");
         }
@@ -272,12 +272,8 @@ public final class QueryParameterParser {
                              Map<String, Object> equals, Map<String, String> contains,
                              String requestedColumn, String rawValue) {
         ColumnModel column = resolveColumn(columns, entity, requestedColumn);
-        if (column.category() != ColumnCategory.TEXT) {
-            throw new IllegalArgumentException(
-                    "contains filter is only supported for TEXT columns, not '"
-                            + column.name() + "'");
-        }
-        if (contains.put(column.name(), rawValue) != null) {
+        String text = (String) convertFilterValue(column, "contains", rawValue);
+        if (contains.put(column.name(), text) != null) {
             throw new IllegalArgumentException(
                     "Duplicate filter for column '" + column.name() + "'");
         }
@@ -286,40 +282,96 @@ public final class QueryParameterParser {
         }
     }
 
-    private Object convert(ColumnModel column, String rawValue) {
-        if (rawValue == null) {
-            throw conversionFailure(column, null);
+    /**
+     * Converts one raw filter value with {@code column}'s type, applying the
+     * rules every filter follows: {@code eq} and {@code neq} convert by
+     * category, {@code contains} is accepted only on {@link ColumnCategory#TEXT}
+     * columns, range operators only on number, date and timestamp columns, and
+     * {@code isnull} takes {@code true} or {@code false}. {@link #parse} uses
+     * it for every filter it accepts; {@link RelatedGroupResolver} uses it so a
+     * related filter converts exactly like a normal one against its target
+     * column.
+     *
+     * @param column   the column the filter reads, in its discovered spelling
+     * @param operator the filter operator, with or without its dot, any case
+     * @param raw      the raw value before conversion
+     * @return the converted value: {@link BigDecimal}, {@link Boolean},
+     *         {@link LocalDate}, {@link Instant} or {@link LocalDateTime} for a
+     *         timestamp, or the raw {@link String} for text filters
+     * @throws IllegalArgumentException when the operator does not fit the
+     *         column or the value cannot be converted; the messages name the
+     *         column exactly as the HTTP filters' do
+     */
+    public static Object convertFilterValue(ColumnModel column, String operator, String raw) {
+        return convertFilterValue(column, operator, raw, column.name());
+    }
+
+    /** Same rules, reporting the filter by {@code label} instead of the column name. */
+    static Object convertFilterValue(ColumnModel column, String operator, String raw,
+                                     String label) {
+        if (raw == null) {
+            throw conversionFailure(label, null);
         }
+        switch (operator.toLowerCase(Locale.ROOT)) {
+            case "contains":
+                if (column.category() != ColumnCategory.TEXT) {
+                    throw new IllegalArgumentException(
+                            "contains filter is only supported for TEXT columns, not '"
+                                    + label + "'");
+                }
+                return raw;
+            case "isnull":
+                return parseBoolean(label, raw.trim());
+            case "gt":
+            case "gte":
+            case "lt":
+            case "lte":
+                if (column.category() != ColumnCategory.NUMBER
+                        && column.category() != ColumnCategory.DATE
+                        && column.category() != ColumnCategory.TIMESTAMP) {
+                    throw new IllegalArgumentException("Range filter is only supported for "
+                            + "NUMBER, DATE and TIMESTAMP columns, not '" + label + "'");
+                }
+                return convert(column, raw, label);
+            case "eq":
+            case "neq":
+                return convert(column, raw, label);
+            default:
+                throw new IllegalArgumentException("Unknown filter operator '" + operator + "'");
+        }
+    }
+
+    private static Object convert(ColumnModel column, String rawValue, String label) {
         try {
             return switch (column.category()) {
                 case NUMBER -> new BigDecimal(rawValue.trim());
-                case BOOLEAN -> parseBoolean(column, rawValue.trim());
+                case BOOLEAN -> parseBoolean(label, rawValue.trim());
                 case DATE -> LocalDate.parse(rawValue.trim(), DateTimeFormatter.ISO_LOCAL_DATE);
                 case TIMESTAMP -> parseTimestamp(rawValue.trim());
                 case TEXT -> rawValue;
                 case OTHER -> throw new IllegalArgumentException(
-                        "Column '" + column.name() + "' has unsupported category OTHER");
+                        "Column '" + label + "' has unsupported category OTHER");
             };
         } catch (DateTimeParseException | NumberFormatException ex) {
-            throw conversionFailure(column, rawValue);
+            throw conversionFailure(label, rawValue);
         }
     }
 
-    private Boolean parseBoolean(ColumnModel column, String value) {
+    private static Boolean parseBoolean(String label, String value) {
         if ("true".equalsIgnoreCase(value)) {
             return Boolean.TRUE;
         }
         if ("false".equalsIgnoreCase(value)) {
             return Boolean.FALSE;
         }
-        throw conversionFailure(column, value);
+        throw conversionFailure(label, value);
     }
 
     /**
      * Parses an ISO-8601 date-time. A value with a UTC offset or {@code Z} is
      * an instant; a value without an offset is a local date-time.
      */
-    private Object parseTimestamp(String value) {
+    private static Object parseTimestamp(String value) {
         try {
             return Instant.parse(value);
         } catch (DateTimeParseException notAnInstant) {
@@ -432,8 +484,8 @@ public final class QueryParameterParser {
         return new IllegalArgumentException("At most " + MAX_FILTERS + " filters are allowed");
     }
 
-    private static IllegalArgumentException conversionFailure(ColumnModel column, String rawValue) {
+    private static IllegalArgumentException conversionFailure(String label, String rawValue) {
         return new IllegalArgumentException(
-                "Invalid value '" + rawValue + "' for column '" + column.name() + "'");
+                "Invalid value '" + rawValue + "' for column '" + label + "'");
     }
 }
