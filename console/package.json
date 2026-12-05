@@ -13,10 +13,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@visual-ui/core": "file:vendor/visual-ui-core-0.3.0.tgz",
-    "@visual-ui/components": "file:vendor/visual-ui-components-0.3.0.tgz",
-    "@visual-ui/renderer": "file:vendor/visual-ui-renderer-0.3.0.tgz",
-    "@visual-ui/schema": "file:vendor/visual-ui-schema-0.3.0.tgz"
+    "@visual-ui/core": "file:vendor/visual-ui-core-0.3.1.tgz",
+    "@visual-ui/components": "file:vendor/visual-ui-components-0.3.1.tgz",
+    "@visual-ui/renderer": "file:vendor/visual-ui-renderer-0.3.1.tgz",
+    "@visual-ui/schema": "file:vendor/visual-ui-schema-0.3.1.tgz"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
