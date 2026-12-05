@@ -1,9 +1,12 @@
 package com.example.dynamicmeta.data;
 
 import java.time.Instant;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import javax.sql.DataSource;
 
 import com.example.dynamicmeta.SchemaToEntityProperties;
 import com.example.dynamicmeta.graph.GraphRelationship;
@@ -274,18 +277,23 @@ class RelatedGroupResolverTests {
     void aggregateResolvesThroughTheResolverOnceTheGraphIsEnabled() throws Exception {
         SchemaToEntityProperties properties = new SchemaToEntityProperties();
         properties.setGraphEnabled(true);
-        DataQueryService service = new DataQueryService(mock(SourceRegistry.class), cache,
+        SourceRegistry registry = mock(SourceRegistry.class);
+        DataSource baseConnection = mock(DataSource.class);
+        when(baseConnection.getConnection()).thenThrow(new SQLException("no database in this test"));
+        when(registry.get("operations")).thenReturn(baseConnection);
+        DataQueryService service = new DataQueryService(registry, cache,
                 new QueryParameterParser(properties), properties, () -> null, () -> resolver());
 
-        // Same-source plans now build a SQL join; a cross-source plan still
-        // resolves first and is then refused by AggregateBuilder until the
-        // two-step read is planned in DataQueryService.
+        // RG-004: a cross-source plan now runs the two-step read instead of
+        // reaching AggregateBuilder (which still refuses one handed to it
+        // directly), so the resolved plan leads to a base-database query.
         assertThatThrownBy(() -> service.aggregate("operations", "expenses", Map.of(
                 "group", List.of("order_id->total"),
                 "metric", List.of("count"))))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessage("cross-source groups are planned by DataQueryService");
+                .isInstanceOf(SQLException.class)
+                .hasMessage("no database in this test");
         verify(expander).resolve("operations", "expenses", "order_id");
+        verify(baseConnection).getConnection();
     }
 
     private RelatedGroupResolver resolver() {

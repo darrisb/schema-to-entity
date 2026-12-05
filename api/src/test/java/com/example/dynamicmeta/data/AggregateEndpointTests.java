@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -32,11 +33,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AggregateEndpointTests {
 
     private static final String URL = "jdbc:h2:mem:ste_aggregate;DB_CLOSE_DELAY=-1";
+    /** RG-004: the second database, holding the customers the invoices link to. */
+    private static final String CRM_URL = "jdbc:h2:mem:ste_aggregate_crm;DB_CLOSE_DELAY=-1";
+    /** The cross-source proposal the test confirms before asking. */
+    private static final String CUSTOMER_LINK =
+            "orders:invoices.customer_id->crm:customers.id";
+    private static final String BULK_CUSTOMER_LINK =
+            "orders:bulk_invoices.customer_id->crm:customers.id";
     private static final ConnectionStringParser PARSER = new ConnectionStringParser();
     private static final ConnectionPolicy POLICY = new ConnectionPolicy(List.of(), true);
     @TempDir
     Path tempDir;
     private SourceRegistry registry;
+    private OverlayStore overlay;
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -48,9 +57,14 @@ class AggregateEndpointTests {
         source.setPassword("");
         source.setSchema("PUBLIC");
         source.setHiddenColumns(List.of("secret"));
+        SourceProperties crm = new SourceProperties();
+        crm.setUrl(CRM_URL);
+        crm.setUsername("sa");
+        crm.setPassword("");
+        crm.setSchema("PUBLIC");
 
         SchemaToEntityProperties properties = new SchemaToEntityProperties();
-        properties.setSources(Map.of("orders", source));
+        properties.setSources(Map.of("orders", source, "crm", crm));
         properties.setDefaultPageSize(20);
         properties.setMaxPageSize(100);
         properties.setQueryTimeout(Duration.ofSeconds(15));
@@ -65,9 +79,13 @@ class AggregateEndpointTests {
                 new SchemaDiscoveryService(null, properties, POLICY,
                         new JdbcConnectionFactory(Duration.ofSeconds(10), Duration.ofSeconds(60))),
                 properties);
+        // RG-004: a cross-source link can only be a proposal, so the overlay
+        // confirms the name-matched customer links before any request runs.
+        overlay = new OverlayStore(tempDir.resolve("overlay.json"));
+        overlay.decide(CUSTOMER_LINK, "confirmed");
+        overlay.decide(BULK_CUSTOMER_LINK, "confirmed");
         RelationshipExpander expander = new RelationshipExpander(
-                new SchemaGraphBuilder(registry, cache),
-                new OverlayStore(tempDir.resolve("overlay.json")));
+                new SchemaGraphBuilder(registry, cache), overlay);
         DataQueryService service = new DataQueryService(registry, cache,
                 new QueryParameterParser(properties), properties, () -> expander,
                 () -> new RelatedGroupResolver(expander, cache));
@@ -247,6 +265,60 @@ class AggregateEndpointTests {
                 .andExpect(jsonPath("$.rows[1].sum_amount").value(25.5));
     }
 
+    @Test
+    void crossSourceRelatedGroupMergesGroupsFromTheOtherDatabase() throws Exception {
+        // RG-004 two-step read: invoices group by their own customer_id, the
+        // regions come from customers in the crm database, and keys 1 and 2
+        // (east, west) merge by region. Hand calculation:
+        //   east  = (10 + 20)              -> count 2, sum 30, min 10, max 20
+        //   west  = (30 + 5)               -> count 2, sum 35, min  5, max 30
+        //   null  = (7 for the missing customer 9 + 4 for the null key)
+        mockMvc.perform(get("/api/data/orders/invoices/aggregate")
+                        .param("group", "customer_id->region")
+                        .param("metric", "count,sum:amount,min:amount,max:amount")
+                        .param("sort", "customer_id_region"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groups[0]").value("CUSTOMER_ID_region"))
+                .andExpect(jsonPath("$.metrics.length()").value(4))
+                .andExpect(jsonPath("$.rows.length()").value(3))
+                .andExpect(jsonPath("$.rows[0].CUSTOMER_ID_region").value("east"))
+                .andExpect(jsonPath("$.rows[0].CUSTOMER_ID").doesNotExist())
+                .andExpect(jsonPath("$.rows[0].count").value(2))
+                .andExpect(jsonPath("$.rows[0].sum_amount").value(30.0))
+                .andExpect(jsonPath("$.rows[0].min_amount").value(10.0))
+                .andExpect(jsonPath("$.rows[0].max_amount").value(20.0))
+                .andExpect(jsonPath("$.rows[1].CUSTOMER_ID_region").value("west"))
+                .andExpect(jsonPath("$.rows[1].count").value(2))
+                .andExpect(jsonPath("$.rows[1].sum_amount").value(35.0))
+                .andExpect(jsonPath("$.rows[1].min_amount").value(5.0))
+                .andExpect(jsonPath("$.rows[1].max_amount").value(30.0))
+                .andExpect(jsonPath("$.rows[2].CUSTOMER_ID_region").value(nullValue()))
+                .andExpect(jsonPath("$.rows[2].count").value(2))
+                .andExpect(jsonPath("$.rows[2].sum_amount").value(11.0));
+    }
+
+    @Test
+    void crossSourceAvgIsRefusedWithTheCombineHint() throws Exception {
+        mockMvc.perform(get("/api/data/orders/invoices/aggregate")
+                        .param("group", "customer_id->region")
+                        .param("metric", "avg:amount"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error")
+                        .value("avg cannot be combined across databases; use sum and count"));
+    }
+
+    @Test
+    void crossSourceAggregateBeyondTheGroupCapIsRefused() throws Exception {
+        // bulk_invoices has 5001 distinct customer keys, over the 5000-group
+        // cap, so the request is refused before any lookup crosses databases.
+        mockMvc.perform(get("/api/data/orders/bulk_invoices/aggregate")
+                        .param("group", "customer_id->region")
+                        .param("metric", "count"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error")
+                        .value("too many groups to combine across databases; add a filter"));
+    }
+
     private static void seed() throws Exception {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL(URL);
@@ -277,6 +349,34 @@ class AggregateEndpointTests {
                     + "references departments(id), amount numeric(10,2))");
             statement.execute("insert into expenses values "
                     + "(1, 1, 10.00), (2, 1, 15.50), (3, 2, 20.00)");
+            // RG-004: customer_id is a plain number here; the customers table
+            // lives in another database, so the link is cross-source.
+            statement.execute("create table invoices (id bigint primary key, "
+                    + "customer_id bigint, amount numeric(10,2))");
+            statement.execute("insert into invoices values "
+                    + "(1, 1, 10.00), (2, 1, 20.00), (3, 2, 30.00),"
+                    + "(4, 3, 5.00), (5, 9, 7.00), (6, null, 4.00)");
+            statement.execute("create table bulk_invoices (id bigint primary key, "
+                    + "customer_id bigint, amount numeric(10,2))");
+            for (int from = 1; from <= 5001; from += 500) {
+                StringBuilder rows = new StringBuilder("insert into bulk_invoices values ");
+                for (int id = from; id < from + 500 && id <= 5001; id++) {
+                    rows.append(rows.charAt(rows.length() - 1) == ')' ? ", " : "")
+                            .append('(').append(id).append(", ").append(id).append(", 1.00)");
+                }
+                statement.execute(rows.toString());
+            }
+        }
+        JdbcDataSource crmSource = new JdbcDataSource();
+        crmSource.setURL(CRM_URL);
+        crmSource.setUser("sa");
+        try (Connection connection = crmSource.getConnection();
+             Statement statement = connection.createStatement()) {
+            statement.execute("DROP ALL OBJECTS");
+            statement.execute("create table customers (id bigint primary key, "
+                    + "region varchar(20))");
+            statement.execute("insert into customers values "
+                    + "(1, 'east'), (2, 'west'), (3, 'west')");
         }
     }
 }
