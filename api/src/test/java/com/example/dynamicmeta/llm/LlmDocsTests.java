@@ -92,7 +92,7 @@ class LlmDocsTests {
                         "sort", List.of("-sum_id"),
                         "limit", List.of("100")));
 
-        assertThat(parsed.groupBy()).containsExactly("status");
+        assertThat(parsed.groupBy()).containsExactly(new AggregateSpec.Group("status", null));
         assertThat(parsed.metrics()).singleElement().satisfies(metric -> {
             assertThat(metric.function()).isEqualTo(AggregateSpec.Function.SUM);
             assertThat(metric.column()).isEqualTo("id");

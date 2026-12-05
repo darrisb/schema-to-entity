@@ -122,10 +122,24 @@ class AggregateBuilderTests {
                 .hasMessageContaining("At most 3");
     }
 
+    @Test
+    void bucketedGroupStillGroupsByPlainColumnUntilSqlIsImplemented() {
+        AggregateSpec spec = new AggregateSpec(
+                List.of(new AggregateSpec.Group("created_at", DateBucket.MONTH)),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null);
+
+        assertThat(new AggregateBuilder(DatabaseType.POSTGRESQL, "public")
+                .aggregate(ORDERS, spec).sql()).isEqualTo(
+                "SELECT \"CREATED_AT\", COUNT(*) AS \"count\" FROM \"public\".\"ORDERS\""
+                        + " GROUP BY \"CREATED_AT\" ORDER BY \"count\" DESC");
+    }
+
     private static AggregateSpec spec(List<String> groups, List<AggregateSpec.Metric> metrics,
                                       List<QuerySpec.RangeFilter> ranges,
                                       AggregateSpec.Sort sort, Integer limit) {
-        return new AggregateSpec(groups, metrics, Map.of(), Map.of(), Map.of(), Map.of(),
-                ranges, sort, limit);
+        return new AggregateSpec(groups.stream()
+                .map(group -> new AggregateSpec.Group(group, null)).toList(),
+                metrics, Map.of(), Map.of(), Map.of(), Map.of(), ranges, sort, limit);
     }
 }

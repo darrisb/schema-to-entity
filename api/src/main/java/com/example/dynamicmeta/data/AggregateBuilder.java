@@ -36,7 +36,7 @@ public final class AggregateBuilder {
         Objects.requireNonNull(spec, "spec");
 
         List<String> groups = spec.groupBy().stream()
-                .map(column -> sql.resolveColumn(entity, column)).toList();
+                .map(group -> sql.resolveColumn(entity, group.column())).toList();
         List<ResolvedMetric> metrics = spec.metrics().stream()
                 .map(metric -> resolveMetric(entity, metric)).toList();
         ensureUniqueOutputNames(groups, metrics);
@@ -69,7 +69,7 @@ public final class AggregateBuilder {
         Objects.requireNonNull(spec, "spec");
 
         List<String> groups = spec.groupBy().stream()
-                .map(column -> sql.resolveColumn(entity, column)).toList();
+                .map(group -> sql.resolveColumn(entity, group.column())).toList();
         List<ResolvedMetric> metrics = spec.metrics().stream()
                 .map(metric -> resolveMetric(entity, metric)).toList();
         ensureUniqueOutputNames(groups, metrics);

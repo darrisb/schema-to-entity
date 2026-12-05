@@ -3,12 +3,13 @@ package com.example.dynamicmeta.data;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
 /** Immutable description of one read-only grouped aggregate query. */
 public record AggregateSpec(
-        List<String> groupBy,
+        List<Group> groupBy,
         List<Metric> metrics,
         Map<String, Object> equals,
         Map<String, Object> notEquals,
@@ -34,6 +35,27 @@ public record AggregateSpec(
         }
         if (limit != null && (limit < 1 || limit > 500)) {
             throw new IllegalArgumentException("Aggregate limit must be between 1 and 500");
+        }
+    }
+
+    /**
+     * One grouping target: a schema-resolved column with an optional date
+     * bucket. A null {@code bucket} means group by the plain column.
+     */
+    public record Group(String column, DateBucket bucket) {
+
+        public Group {
+            column = Objects.requireNonNull(column, "group column");
+        }
+
+        /**
+         * Name this group contributes to the result: the column when no
+         * bucket was requested, otherwise {@code column_bucket} with the
+         * bucket in lower case (for example {@code created_at_month}).
+         */
+        public String outputName() {
+            return bucket == null ? column
+                    : column + "_" + bucket.name().toLowerCase(Locale.ROOT);
         }
     }
 

@@ -34,8 +34,8 @@ public final class AggregateParameterParser {
             throw new IllegalArgumentException("Aggregate queries do not support fields or offset");
         }
 
-        List<String> resolvedGroups = groups.stream()
-                .map(group -> resolveColumn(entity, group).name()).toList();
+        List<AggregateSpec.Group> resolvedGroups = groups.stream()
+                .map(group -> parseGroup(entity, group)).toList();
         List<AggregateSpec.Metric> metrics = new ArrayList<>(metricTokens.size());
         for (String token : metricTokens) {
             metrics.add(parseMetric(entity, token));
@@ -44,6 +44,31 @@ public final class AggregateParameterParser {
         return new AggregateSpec(resolvedGroups, metrics, query.equals(), query.notEquals(),
                 query.contains(), query.nullChecks(), query.ranges(), parseSort(sortToken),
                 query.limit());
+    }
+
+    /**
+     * Parses one group token: a plain column, or {@code column:bucket} where
+     * the bucket must be a {@link DateBucket} and the column a DATE or
+     * TIMESTAMP column of the entity.
+     */
+    private static AggregateSpec.Group parseGroup(EntityModel entity, String token) {
+        int colon = token.indexOf(':');
+        if (colon < 0) {
+            return new AggregateSpec.Group(resolveColumn(entity, token).name(), null);
+        }
+        String column = token.substring(0, colon);
+        String bucket = token.substring(colon + 1);
+        if (column.isBlank() || bucket.isBlank()) {
+            throw new IllegalArgumentException("Invalid group '" + token + "'");
+        }
+        DateBucket dateBucket = DateBucket.parse(bucket);
+        ColumnModel resolved = resolveColumn(entity, column);
+        if (resolved.category() != ColumnCategory.DATE
+                && resolved.category() != ColumnCategory.TIMESTAMP) {
+            throw new IllegalArgumentException("Date bucket needs a date or timestamp column; '"
+                    + resolved.name() + "' is " + resolved.category());
+        }
+        return new AggregateSpec.Group(resolved.name(), dateBucket);
     }
 
     private static AggregateSpec.Metric parseMetric(EntityModel entity, String token) {
