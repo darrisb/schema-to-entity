@@ -15,7 +15,10 @@ import java.util.Objects;
  * <p>
  * {@link DataQueryService} has already run the same aggregate grouped by the
  * link column (step 1) and looked up the target values for those keys in the
- * other database (step 2). This class replaces each link value by its target
+ * other database (step 2) — a date-bucketed group arrives already truncated
+ * to the bucket's first day, computed by {@link DateBucketValue} because the
+ * bucket cannot run as SQL in the base database. This class replaces each
+ * link value by its target
  * value — {@code null} when no target row matched, so unmatched keys land in
  * one null group together — then merges the rows whose group values are now
  * equal: {@code count} and {@code sum} add, {@code min} keeps the smallest

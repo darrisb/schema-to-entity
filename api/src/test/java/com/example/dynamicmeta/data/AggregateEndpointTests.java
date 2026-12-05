@@ -298,6 +298,34 @@ class AggregateEndpointTests {
     }
 
     @Test
+    void crossSourceBucketMergesKeysIntoTheirPeriods() throws Exception {
+        // RG-004 with a date bucket: the step-2 lookup truncates each
+        // customer's signed_on date to the first day of its month, so
+        // customers 2 and 3 (signed in January) merge into one group.
+        // Hand calculation:
+        //   2025-12-01 = customer 1 (10 + 20)          -> count 2, sum 30
+        //   2026-01-01 = customers 2 and 3 (30 + 5)    -> count 2, sum 35
+        //   null       = missing customer 9 + null key (7 + 4) -> count 2, sum 11
+        mockMvc.perform(get("/api/data/orders/invoices/aggregate")
+                        .param("group", "customer_id->signed_on:month")
+                        .param("metric", "count,sum:amount"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groups[0]").value("CUSTOMER_ID_signed_on_month"))
+                .andExpect(jsonPath("$.metrics[0]").value("count"))
+                .andExpect(jsonPath("$.metrics[1]").value("sum_amount"))
+                .andExpect(jsonPath("$.rows.length()").value(3))
+                .andExpect(jsonPath("$.rows[0].CUSTOMER_ID_signed_on_month").value("2025-12-01"))
+                .andExpect(jsonPath("$.rows[0].count").value(2))
+                .andExpect(jsonPath("$.rows[0].sum_amount").value(30.0))
+                .andExpect(jsonPath("$.rows[1].CUSTOMER_ID_signed_on_month").value("2026-01-01"))
+                .andExpect(jsonPath("$.rows[1].count").value(2))
+                .andExpect(jsonPath("$.rows[1].sum_amount").value(35.0))
+                .andExpect(jsonPath("$.rows[2].CUSTOMER_ID_signed_on_month").value(nullValue()))
+                .andExpect(jsonPath("$.rows[2].count").value(2))
+                .andExpect(jsonPath("$.rows[2].sum_amount").value(11.0));
+    }
+
+    @Test
     void crossSourceAvgIsRefusedWithTheCombineHint() throws Exception {
         mockMvc.perform(get("/api/data/orders/invoices/aggregate")
                         .param("group", "customer_id->region")
@@ -374,9 +402,10 @@ class AggregateEndpointTests {
              Statement statement = connection.createStatement()) {
             statement.execute("DROP ALL OBJECTS");
             statement.execute("create table customers (id bigint primary key, "
-                    + "region varchar(20))");
+                    + "region varchar(20), signed_on date)");
             statement.execute("insert into customers values "
-                    + "(1, 'east'), (2, 'west'), (3, 'west')");
+                    + "(1, 'east', date '2025-12-20'), (2, 'west', date '2026-01-15'),"
+                    + " (3, 'west', date '2026-01-20')");
         }
     }
 }

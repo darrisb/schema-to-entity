@@ -17,10 +17,11 @@ import java.util.Objects;
  * <p>
  * The plan is validation only — no SQL. Rules that follow from how it will
  * later run: a date bucket is allowed only on a {@code DATE} or
- * {@code TIMESTAMP} target column of a same-source link (cross-source buckets
- * would need the bucket computed in a second database), and a cross-source
- * group allows only {@code count}, {@code sum}, {@code min} and {@code max}
- * metrics because an average cannot be recombined from per-database parts.
+ * {@code TIMESTAMP} target column, truncated in SQL for a same-source link
+ * and in Java by {@link DateBucketValue} for a cross-source one, and a
+ * cross-source group allows only {@code count}, {@code sum}, {@code min} and
+ * {@code max} metrics because an average cannot be recombined from
+ * per-database parts.
  */
 public final class RelatedGroupResolver {
 
@@ -77,10 +78,6 @@ public final class RelatedGroupResolver {
         ColumnModel column = requireColumn(target, group.relatedColumn());
         boolean sameSource = expansion.targetSource().equalsIgnoreCase(source);
         if (group.bucket() != null) {
-            if (!sameSource) {
-                throw new IllegalArgumentException(
-                        "date buckets on a column in another database are not supported");
-            }
             if (column.category() != ColumnCategory.DATE
                     && column.category() != ColumnCategory.TIMESTAMP) {
                 throw new IllegalArgumentException("Date bucket needs a date or timestamp"

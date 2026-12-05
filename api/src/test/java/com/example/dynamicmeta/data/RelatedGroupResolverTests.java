@@ -169,11 +169,23 @@ class RelatedGroupResolverTests {
     }
 
     @Test
-    void crossSourceBucketIsRefused() {
+    void crossSourceBucketResolvesToATwoStepPlan() {
+        List<ResolvedGroup> plan = resolver().resolve("operations", EXPENSES,
+                spec("order_id->order_date:month"));
+
+        assertThat(plan).singleElement().satisfies(group -> {
+            assertThat(group.sameSource()).isFalse();
+            assertThat(group.group().bucket()).isEqualTo(DateBucket.MONTH);
+            assertThat(group.group().outputName()).isEqualTo("order_id_order_date_month");
+        });
+    }
+
+    @Test
+    void crossSourceBucketStillNeedsADateOrTimestampTargetColumn() {
         assertThatThrownBy(() -> resolver().resolve("operations", EXPENSES,
-                spec("order_id->order_date:month")))
+                spec("order_id->total:month")))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("date buckets on a column in another database are not supported");
+                .hasMessage("Date bucket needs a date or timestamp column; 'total' is NUMBER");
     }
 
     @Test

@@ -366,7 +366,9 @@ public final class DataQueryService {
      * limit, because the rows are merged afterwards — capped at
      * {@value #MAX_CROSS_SOURCE_GROUPS} base groups. Step 2 looks up the
      * target column for the distinct non-null link values in the other
-     * database, {@value #CROSS_SOURCE_LOOKUP_BATCH} keys per IN statement.
+     * database, {@value #CROSS_SOURCE_LOOKUP_BATCH} keys per IN statement; a
+     * date-bucketed group takes the first day of its bucket from that lookup,
+     * so the merge groups exactly what a SQL bucket would have.
      * Step 3 hands both to {@link CrossSourceGroupMerger}, which merges and
      * sorts in Java. Plain and same-source joined groups ride along in step 1
      * unchanged.
@@ -435,9 +437,11 @@ public final class DataQueryService {
     /**
      * RG-004 step 2: the target value of every distinct non-null link value,
      * keyed for lookup through {@link #matchKey} on the target key column.
-     * The query runs on the target source's own builder and connection with
-     * the same bound-IN statement expansion uses, {@value #CROSS_SOURCE_LOOKUP_BATCH}
-     * values per statement.
+     * A date-bucketed group stores the first day of the bucket instead,
+     * computed by {@link DateBucketValue} because the bucket cannot run as
+     * SQL in the base database. The query runs on the target source's own
+     * builder and connection with the same bound-IN statement expansion
+     * uses, {@value #CROSS_SOURCE_LOOKUP_BATCH} values per statement.
      */
     private Map<Object, Object> targetValues(ResolvedGroup plan,
                                              List<Map<String, Object>> baseRows)
@@ -445,6 +449,7 @@ public final class DataQueryService {
         EntityModel target = plan.targetEntity();
         ColumnModel key = plan.targetKey();
         ColumnModel column = plan.targetColumn();
+        DateBucket bucket = plan.group().bucket();
         List<Object> values = new ArrayList<>();
         Set<Object> seenKeys = new LinkedHashSet<>();
         for (Map<String, Object> row : baseRows) {
@@ -465,8 +470,9 @@ public final class DataQueryService {
                         Math.min(from + CROSS_SOURCE_LOOKUP_BATCH, values.size()));
                 SqlStatement lookup = targetBuilder.selectIn(target, key.name(), batch);
                 for (Map<String, Object> match : executeRows(connection, lookup, batch.size())) {
+                    Object found = value(match, column.name());
                     targets.putIfAbsent(matchKey(value(match, key.name()), key),
-                            value(match, column.name()));
+                            bucket == null ? found : DateBucketValue.firstDay(bucket, found));
                 }
             }
         }
