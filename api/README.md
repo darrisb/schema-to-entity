@@ -1084,6 +1084,12 @@ recombining per-database parts:
   link values, not merged rows, so a high-cardinality link column that would merge into few
   final groups can still hit it; filter the base query instead.
 
+Those are the only two cross-source restrictions. A date **bucket** is not one of them: a
+bucketed cross-source group is accepted and bucketed in step 2 (step 1 groups on the raw link
+column, because the bucket belongs to a column the base database cannot see), so
+`group=order_id->order_date:month` groups the same rows whether or not the link crosses a
+database.
+
 ### Compact schema summary
 
 `GET /api/llm/schema` returns text by default, or structured JSON with `format=json`. Use `sources=demo,billing` to restrict the summary:
