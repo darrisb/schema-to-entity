@@ -14,6 +14,7 @@ function makeWidget(patch: WidgetPatch): DashboardWidget {
     id: "w1",
     type: "kpi",
     title: "Widget",
+    description: null,
     entity: "demo:users",
     groupBy: [],
     metrics: [],

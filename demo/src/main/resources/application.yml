@@ -64,6 +64,11 @@ schema-to-entity:
   # thinking off (llama.cpp/vLLM with Qwen-style templates) is much faster.
   dashboard-llm-timeout: ${DASHBOARD_LLM_TIMEOUT:300s}
   dashboard-llm-disable-thinking: ${DASHBOARD_LLM_DISABLE_THINKING:false}
+  # Per-widget data summaries (POST /api/dashboards/summary): the server runs
+  # every widget query itself, computes facts from the rows and asks the LLM
+  # for one short summary per widget, dropping any summary with a number no
+  # fact backs. Off by default in the starter; on here so the demo shows it.
+  dashboard-summaries-enabled: ${DASHBOARD_SUMMARIES_ENABLED:true}
   # JSON file keeping the graph's overlay edits — labels, relationship
   # decisions, manual relationships. The only file the starter writes
   # itself; rediscovery never wipes it. A local file, so it is not shared

@@ -23,10 +23,13 @@ import com.example.dynamicmeta.dashboard.DashboardController;
 import com.example.dynamicmeta.dashboard.DashboardGenerator;
 import com.example.dynamicmeta.dashboard.DashboardPrompt;
 import com.example.dynamicmeta.dashboard.DashboardSpecValidator;
+import com.example.dynamicmeta.dashboard.DashboardSummarizer;
 import com.example.dynamicmeta.dashboard.LlmChatClient;
+import com.example.dynamicmeta.dashboard.WidgetReader;
 import com.example.dynamicmeta.data.DataController;
 import com.example.dynamicmeta.data.DataCorsConfiguration;
 import com.example.dynamicmeta.data.DataQueryService;
+import com.example.dynamicmeta.data.RelatedGroupResolver;
 import com.example.dynamicmeta.data.RelationshipExpander;
 import com.example.dynamicmeta.data.DataSourceDefinitions;
 import com.example.dynamicmeta.data.QueryParameterParser;
@@ -128,10 +131,11 @@ public class SchemaToEntityAutoConfiguration {
             SchemaCache schemaCache,
             QueryParameterParser queryParameterParser,
             SchemaToEntityProperties properties,
-            ObjectProvider<RelationshipExpander> relationshipExpander) {
+            ObjectProvider<RelationshipExpander> relationshipExpander,
+            ObjectProvider<RelatedGroupResolver> relatedGroupResolver) {
         return new DataQueryService(
                 sourceRegistry, schemaCache, queryParameterParser, properties,
-                relationshipExpander::getIfAvailable);
+                relationshipExpander::getIfAvailable, relatedGroupResolver::getIfAvailable);
     }
 
     @Bean
@@ -253,6 +257,19 @@ public class SchemaToEntityAutoConfiguration {
                 return new RelationshipExpander(schemaGraphBuilder, overlayStore);
             }
 
+            /**
+             * RG-002: related aggregate groups resolve through the graph, so
+             * this bean exists exactly where a usable relationship can be
+             * found. The data API takes it optionally and rejects related
+             * groups when the graph is off.
+             */
+            @Bean
+            @ConditionalOnMissingBean
+            RelatedGroupResolver relatedGroupResolver(RelationshipExpander relationshipExpander,
+                    SchemaCache schemaCache) {
+                return new RelatedGroupResolver(relationshipExpander, schemaCache);
+            }
+
             @Bean
             @ConditionalOnMissingBean
             GraphController graphController(SchemaGraphBuilder schemaGraphBuilder,
@@ -324,8 +341,12 @@ public class SchemaToEntityAutoConfiguration {
                 @Bean
                 @ConditionalOnMissingBean
                 DashboardSpecValidator dashboardSpecValidator(SchemaCache schemaCache,
-                        QueryParameterParser queryParameterParser) {
-                    return new DashboardSpecValidator(schemaCache, queryParameterParser);
+                        QueryParameterParser queryParameterParser,
+                        ObjectProvider<RelatedGroupResolver> relatedGroupResolver,
+                        SchemaToEntityProperties properties) {
+                    return new DashboardSpecValidator(schemaCache, queryParameterParser,
+                            properties.isGraphEnabled()
+                                    ? relatedGroupResolver.getIfAvailable() : null);
                 }
 
                 @Bean
@@ -349,10 +370,27 @@ public class SchemaToEntityAutoConfiguration {
                             dashboardSpecValidator);
                 }
 
+                /**
+                 * SM-003: the summarizer itself is cheap to hold; the
+                 * {@code dashboard-summaries-enabled} switch is checked by the
+                 * controller so the summary endpoint answers 404 while it is
+                 * off, rather than the mapping coming and going with the flag.
+                 */
                 @Bean
                 @ConditionalOnMissingBean
-                DashboardController dashboardController(DashboardGenerator dashboardGenerator) {
-                    return new DashboardController(dashboardGenerator);
+                DashboardSummarizer dashboardSummarizer(DashboardSpecValidator dashboardSpecValidator,
+                        DataQueryService dataQueryService, LlmChatClient llmChatClient) {
+                    return new DashboardSummarizer(dashboardSpecValidator,
+                            WidgetReader.through(dataQueryService), llmChatClient);
+                }
+
+                @Bean
+                @ConditionalOnMissingBean
+                DashboardController dashboardController(DashboardGenerator dashboardGenerator,
+                        DashboardSummarizer dashboardSummarizer,
+                        SchemaToEntityProperties properties) {
+                    return new DashboardController(dashboardGenerator, dashboardSummarizer,
+                            properties);
                 }
             }
         }

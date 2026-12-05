@@ -1,7 +1,7 @@
 # Vendored UI library packages
 
 These tarballs are `@visual-ui/core`, `components`, `renderer` and `schema`
-version 0.3.0 from the native-ui-library repository (`visual-ui-builder`),
+version 0.3.1 from the native-ui-library repository (`visual-ui-builder`),
 built with `npm run pack:packages` there. The console installs them with
 `file:vendor/<name>.tgz` dependencies so it never needs a private registry
 for `@visual-ui`; `npm install`/`npm ci` still fetches the dev dependencies

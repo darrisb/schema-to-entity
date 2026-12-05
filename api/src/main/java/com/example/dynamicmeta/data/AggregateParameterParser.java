@@ -13,6 +13,7 @@ public final class AggregateParameterParser {
     private static final String GROUP = "group";
     private static final String METRIC = "metric";
     private static final String SORT = "sort";
+    private static final String RELATION_ARROW = "->";
 
     private final QueryParameterParser filterParser;
 
@@ -47,11 +48,23 @@ public final class AggregateParameterParser {
     }
 
     /**
-     * Parses one group token: a plain column, or {@code column:bucket} where
-     * the bucket must be a {@link DateBucket} and the column a DATE or
-     * TIMESTAMP column of the entity.
+     * Parses one group token: {@code column}, {@code column:bucket}, or a
+     * related group {@code column->relatedColumn[:bucket]} that groups by a
+     * column of a linked table. For a related group only the base column is
+     * checked against the entity; the related column and the bucket's fit are
+     * validated later against the target table, which lives in another
+     * entity.
      */
     private static AggregateSpec.Group parseGroup(EntityModel entity, String token) {
+        int arrow = token.indexOf(RELATION_ARROW);
+        if (arrow < 0) {
+            return parsePlainGroup(entity, token);
+        }
+        return parseRelatedGroup(entity, token, arrow);
+    }
+
+    /** A group over the entity's own column, optionally date-bucketed. */
+    private static AggregateSpec.Group parsePlainGroup(EntityModel entity, String token) {
         int colon = token.indexOf(':');
         if (colon < 0) {
             return new AggregateSpec.Group(resolveColumn(entity, token).name(), null);
@@ -69,6 +82,37 @@ public final class AggregateParameterParser {
                     + resolved.name() + "' is " + resolved.category());
         }
         return new AggregateSpec.Group(resolved.name(), dateBucket);
+    }
+
+    /**
+     * Splits a {@code column->relatedColumn[:bucket]} token. The arrow is the
+     * first separator, so the base column may not carry a bucket of its own;
+     * the bucket applies to the related column. Names with whitespace or
+     * empty parts are rejected.
+     */
+    private static AggregateSpec.Group parseRelatedGroup(EntityModel entity, String token,
+                                                         int arrow) {
+        if (token.indexOf(RELATION_ARROW, arrow + RELATION_ARROW.length()) >= 0) {
+            throw new IllegalArgumentException("Invalid group '" + token
+                    + "': at most one '->' is allowed");
+        }
+        String column = token.substring(0, arrow);
+        String rest = token.substring(arrow + RELATION_ARROW.length());
+        int colon = rest.indexOf(':');
+        String relatedColumn = colon < 0 ? rest : rest.substring(0, colon);
+        String bucket = colon < 0 ? null : rest.substring(colon + 1);
+        if (column.isEmpty() || hasWhitespace(column) || column.indexOf(':') >= 0
+                || relatedColumn.isEmpty() || hasWhitespace(relatedColumn)
+                || (bucket != null && bucket.isBlank())) {
+            throw new IllegalArgumentException("Invalid group '" + token + "'");
+        }
+        DateBucket dateBucket = bucket == null ? null : DateBucket.parse(bucket);
+        return new AggregateSpec.Group(resolveColumn(entity, column).name(),
+                relatedColumn, dateBucket);
+    }
+
+    private static boolean hasWhitespace(String value) {
+        return value.chars().anyMatch(Character::isWhitespace);
     }
 
     private static AggregateSpec.Metric parseMetric(EntityModel entity, String token) {

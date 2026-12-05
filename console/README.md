@@ -13,7 +13,8 @@ with its logic split so the pure parts are testable without a browser:
 - `relationships/view.ts` — element building for that screen (the only screen
   that splits rendering out of `screen.ts`).
 - `dashboard/spec.ts`, `dashboard/render.ts` and `dashboard/speech.ts` — pure
-  widget-URL building and row shaping, widget element building, and the
+  widget-URL building and row shaping, widget element building (cards, the
+  description line, the summary area and its facts toggle), and the
   microphone button of the Ask screen.
 - `<screen>/__tests__/` — `node:test` suites; DOM tests run under happy-dom
   through `src/test-support/dom.ts`.
@@ -32,7 +33,7 @@ It only calls Schema to Entity's own `/api/...` endpoints with relative URLs
 
 | Route | What it does |
 | --- | --- |
-| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition — see the Ask section below. |
+| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. Each card shows the widget's spec description under its title, a **Show query** toggle and, after the `POST /api/dashboards/summary` pass, a checked summary sentence with a **Facts** button toggling the numbers behind it — see the Ask section below. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. While a dashboard is on screen the button reads **Update dashboard** and each further question is sent with the current spec as `previous`, refining the dashboard in place; **New dashboard** clears it so the next question starts fresh. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition. |
 | `#/relationships` | Lists proposed relationships grouped by status (from `GET /api/graph`) with Confirm/Reject buttons. Decisions go through `PUT /api/graph/overlay/relationships` (Undo sends status `null`) and Remove through `DELETE /api/graph/overlay/relationships`, then the document reloads. A Refresh button re-fetches (also the escape hatch for a hung request). |
 | `#/links` | Form to assert a manual link between two columns (entity and column pickers are `ui-dropdown`s refilled per selection), plus the list of existing manual links with Remove buttons. Validation is local first, so an invalid pair sends no request. |
 | `#/labels` | Picks an entity, then shows one card per entity/column with Label and Description inputs and Save/Clear pairs wired to `PUT`/`DELETE /api/graph/overlay/labels`. Save is disabled until a field differs from its stored value; a successful write reloads the document. |
@@ -50,6 +51,38 @@ The screen then renders the spec's widgets and runs each widget's query through
 line-chart widgets aggregate, table widgets page rows (25 by default). The LLM
 never produces numbers, HTML or SQL, only the spec, and a spec that does not
 validate is shown as the errors that rejected it.
+
+Once a dashboard is on screen the button reads **Update dashboard**: each
+question is then sent with the current spec as `previous`, and the API returns
+the complete updated spec (unchanged widgets keep their ids), so "add refunds"
+or "make it quarterly" refine the dashboard in place. **New dashboard**
+clears the current spec and the results so the next question starts a fresh
+dashboard; an answer still arriving for the dashboard just cleared is dropped
+rather than redrawn.
+
+### Widget cards and data summaries
+
+Each widget card is a `ui-card` titled with the widget title; the spec's
+`description`, when present, shows under the title as muted text, and a
+**Show query** button under the widget toggles the read-only URL the tile
+actually fetches.
+
+Once every widget on the dashboard has its data, the screen calls
+`POST /api/dashboards/summary` **once for the whole dashboard**, with
+"Writing summaries…" on each card while that call runs. Each widget then
+shows one short sentence plus the **facts** the server computed from the
+widget's own rows (totals, highest, lowest, points, trend changes), every
+number of which the API matched back against those facts before answering
+(see "Dashboards" in api/README.md). The sentence comes with a **Facts**
+button that toggles a plain-text list of the checked numbers. When the API
+dropped a summary because it mentioned a number no fact backed, the console
+shows the fact list directly instead, without the button — the checked
+numbers survive a bad sentence. If summaries are switched off server-side
+(`schema-to-entity.dashboard-summaries-enabled`, off by default in the
+starter; the demo ships it on, see the environment list below), the call
+answers `404`, the console treats that as "no summaries" and the notes
+quietly disappear. A failed call is a small muted note per card: charts and
+tables are never hidden because a summary failed.
 
 ### Voice input
 
@@ -86,6 +119,9 @@ so nothing needs editing for the default:
   OpenAI-compatible chat completions server (llama.cpp, vLLM, Ollama, OpenAI).
 - `DASHBOARD_LLM_MODEL` — optional model name sent with each request.
 - `DASHBOARD_LLM_API_KEY` — optional bearer token.
+- `DASHBOARD_SUMMARIES_ENABLED` (default `true`) — set it to `false` and the
+  API answers `404` to `POST /api/dashboards/summary`; the Ask screen then
+  skips per-widget data summaries silently.
 
 Under docker-compose the API runs in a container, so the compose file points
 `DASHBOARD_LLM_URL` at the host via `http://host.docker.internal:8080/v1` by

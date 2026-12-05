@@ -23,6 +23,7 @@ function makeWidget(patch: WidgetPatch): DashboardWidget {
     id: "w1",
     type: "kpi",
     title: "Widget",
+    description: null,
     entity: "demo:users",
     groupBy: [],
     metrics: [],
@@ -71,7 +72,7 @@ test("a kpi widget without a format carries no format attribute", () => {
   assert.equal(attributes(element)["format"], undefined);
 });
 
-test("a bar-chart widget becomes ui-bar-chart with title, x-field, y-field and format", () => {
+test("a bar-chart widget becomes ui-bar-chart with x-field, y-field and format", () => {
   const element = createWidget(
     makeWidget({
       type: "bar-chart",
@@ -84,7 +85,10 @@ test("a bar-chart widget becomes ui-bar-chart with title, x-field, y-field and f
   );
 
   assert.equal(element.tagName, "UI-BAR-CHART");
-  assert.equal(attributes(element)["title"], "Revenue by month");
+  // The card shows the title, so the chart must not repeat it; aria-label
+  // carries it instead.
+  assert.equal(attributes(element)["title"], undefined);
+  assert.equal(attributes(element)["aria-label"], "Revenue by month");
   assert.equal(attributes(element)["x-field"], "created_at_month");
   assert.equal(attributes(element)["y-field"], "sum_amount");
   assert.equal(attributes(element)["format"], "currency");
@@ -103,10 +107,40 @@ test("a line-chart widget becomes ui-line-chart with comma-joined y-fields", () 
   );
 
   assert.equal(element.tagName, "UI-LINE-CHART");
-  assert.equal(attributes(element)["title"], "Revenue and count");
+  assert.equal(attributes(element)["title"], undefined);
+  assert.equal(attributes(element)["aria-label"], "Revenue and count");
   assert.equal(attributes(element)["x-field"], "created_at_month");
   assert.equal(attributes(element)["y-fields"], "sum_amount,count");
   assert.equal(attributes(element)["format"], "number");
+});
+
+test("a chart card shows the widget title once, on the card", () => {
+  for (const type of ["bar-chart", "line-chart"] as const) {
+    const card = createWidgetCard(
+      makeWidget({
+        type,
+        title: "Revenue by month",
+        metrics: ["count"],
+        x: "created_at_month",
+        y: ["count"],
+      }),
+    );
+
+    assert.equal(card.getAttribute("title"), "Revenue by month");
+    const chart = card.querySelector<HTMLElement>(
+      type === "bar-chart" ? "ui-bar-chart" : "ui-line-chart",
+    );
+    assert.ok(chart, "the chart element sits inside the card");
+    assert.equal(chart.getAttribute("title"), null, "the chart does not repeat the title");
+    assert.equal(chart.getAttribute("aria-label"), "Revenue by month");
+    // With no title attribute the component draws no visible heading, so the
+    // title appears exactly once on the card.
+    assert.equal(
+      chart.shadowRoot?.querySelector('[part="title"]')?.textContent,
+      "",
+      "the chart renders no title of its own",
+    );
+  }
 });
 
 test("a table widget becomes ui-table with one column per spec field", () => {
@@ -153,4 +187,28 @@ test("the widget card wraps the widget with a Show query toggle", () => {
   assert.equal(line.hidden, false, "clicking the button shows the query");
   button.click();
   assert.equal(line.hidden, true, "clicking again hides the query");
+});
+
+test("the card shows the widget description as muted ui-text under the title", () => {
+  const card = createWidgetCard(
+    makeWidget({ description: "Paid invoices only; cancelled orders excluded." }),
+  );
+
+  const text = card.querySelector<HTMLElement>("ui-text.widget-description");
+  assert.ok(text, "the description line is on the card");
+  assert.equal(card.firstElementChild, text, "the description comes right after the card title");
+  assert.equal(text.getAttribute("color"), "var(--console-text-muted)");
+  // ui-text renders its content attribute with textContent, never as HTML.
+  assert.equal(
+    text.shadowRoot?.querySelector('[part="text"]')?.textContent,
+    "Paid invoices only; cancelled orders excluded.",
+  );
+});
+
+test("the card omits the description when the spec has none or a blank one", () => {
+  for (const description of [null, "", "   "]) {
+    const card = createWidgetCard(makeWidget({ description }));
+    assert.equal(card.querySelector("ui-text.widget-description"), null);
+    assert.equal(card.firstElementChild?.tagName, "UI-KPI");
+  }
 });

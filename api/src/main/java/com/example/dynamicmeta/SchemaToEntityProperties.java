@@ -130,6 +130,12 @@ public class SchemaToEntityProperties {
      * reasoning models; leave off for servers that reject unknown fields.
      */
     private boolean dashboardLlmDisableThinking;
+    /**
+     * Off by default: the per-widget summary endpoint runs every widget query
+     * and makes one more LLM call, so hosts opt in explicitly. While false,
+     * {@code POST /api/dashboards/summary} answers 404.
+     */
+    private boolean dashboardSummariesEnabled = false;
 
     public boolean isEnabled() {
         return enabled;
@@ -373,6 +379,14 @@ public class SchemaToEntityProperties {
 
     public void setDashboardLlmDisableThinking(boolean dashboardLlmDisableThinking) {
         this.dashboardLlmDisableThinking = dashboardLlmDisableThinking;
+    }
+
+    public boolean isDashboardSummariesEnabled() {
+        return dashboardSummariesEnabled;
+    }
+
+    public void setDashboardSummariesEnabled(boolean dashboardSummariesEnabled) {
+        this.dashboardSummariesEnabled = dashboardSummariesEnabled;
     }
 
     public void setDataAllowedOrigins(List<String> dataAllowedOrigins) {

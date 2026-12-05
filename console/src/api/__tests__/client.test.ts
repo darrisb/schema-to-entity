@@ -278,6 +278,31 @@ test("generateDashboard POSTs the question and returns the dashboard result", as
   assert.deepEqual(returned, result);
 });
 
+test("generateDashboard sends previous so the question is a follow-up", async () => {
+  const previous = { title: "Revenue overview", widgets: [] };
+  const { calls, fetchImpl } = stubFetch(() =>
+    jsonResponse({ spec: previous, errors: [], attempts: 1 }),
+  );
+  await createClient(fetchImpl).generateDashboard("make it quarterly", previous);
+
+  assert.deepEqual(JSON.parse(calls[0].body as string), {
+    question: "make it quarterly",
+    previous,
+  });
+});
+
+test("generateDashboard leaves previous out of the body when null or undefined", async () => {
+  const { calls, fetchImpl } = stubFetch(() =>
+    jsonResponse({ spec: null, errors: [], attempts: 1 }),
+  );
+  const client = createClient(fetchImpl);
+  await client.generateDashboard("revenue by month", null);
+  await client.generateDashboard("revenue by month", undefined);
+
+  assert.deepEqual(JSON.parse(calls[0].body as string), { question: "revenue by month" });
+  assert.deepEqual(JSON.parse(calls[1].body as string), { question: "revenue by month" });
+});
+
 test("generateDashboard on 422 throws an ApiError listing the spec errors", async () => {
   const { calls, fetchImpl } = stubFetch(() =>
     jsonResponse(
@@ -308,6 +333,52 @@ test("generateDashboard keeps the error-field message for other failures", async
       assert.ok(error instanceof ApiError);
       assert.equal(error.status, 502);
       assert.equal(error.message, "LLM chat failed");
+      return true;
+    },
+  );
+});
+
+test("summarizeDashboard POSTs the spec and returns the summaries", async () => {
+  const body = {
+    summaries: {
+      w1: {
+        text: "Revenue reached $8.4M.",
+        facts: [{ name: "sum_amount_total", label: null, value: 8420000 }],
+      },
+    },
+  };
+  const spec = { title: "Revenue", widgets: [] };
+  const { calls, fetchImpl } = stubFetch(() => jsonResponse(body));
+  const result = await createClient(fetchImpl).summarizeDashboard(spec);
+
+  assert.equal(calls[0].url, "/api/dashboards/summary");
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(calls[0].body as string), { spec });
+  assert.deepEqual(result, body);
+});
+
+test("summarizeDashboard resolves null on 404 — summaries are off, not an error", async () => {
+  const { calls, fetchImpl } = stubFetch(() => new Response(null, { status: 404 }));
+  const result = await createClient(fetchImpl).summarizeDashboard({
+    title: "Revenue",
+    widgets: [],
+  });
+
+  assert.equal(result, null, "a 404 is the disabled answer, not a failure");
+  assert.equal(calls.length, 1);
+});
+
+test("summarizeDashboard on 422 throws an ApiError listing the spec errors", async () => {
+  const { fetchImpl } = stubFetch(() =>
+    jsonResponse({ errors: ["w1: unknown entity billing:nope"] }, 422),
+  );
+  await assert.rejects(
+    () => createClient(fetchImpl).summarizeDashboard({ title: "x", widgets: [] }),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 422);
+      assert.equal(error.message, "w1: unknown entity billing:nope");
       return true;
     },
   );

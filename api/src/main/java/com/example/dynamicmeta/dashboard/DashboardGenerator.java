@@ -16,9 +16,13 @@ import org.slf4j.LoggerFactory;
  * to its JSON object, parsed with Jackson and validated by the
  * {@link DashboardSpecValidator}. When the first answer fails, the errors are
  * sent back for exactly one correcting turn; a second failure ends the
- * attempt with the errors. The LLM only ever produces a spec — the numbers
- * come later from the read-only data API, and nothing from the question or
- * the model is ever turned into SQL.
+ * attempt with the errors. A request may also carry the current spec as
+ * {@code previous}, making it a follow-up that updates that dashboard: the
+ * prompt then includes the spec JSON and the follow-up rule, and a
+ * structurally invalid previous spec is ignored — the question is treated as
+ * a new one — rather than rejected. The LLM only ever produces a spec — the
+ * numbers come later from the read-only data API, and nothing from the
+ * question or the model is ever turned into SQL.
  */
 public class DashboardGenerator {
 
@@ -62,6 +66,18 @@ public class DashboardGenerator {
      * {@link LlmChatException} propagates when the chat request itself fails.
      */
     public DashboardResult generate(String question) {
+        return generate(question, null);
+    }
+
+    /**
+     * Generates a dashboard, optionally refining a {@code previous} spec.
+     * When a previous spec is given and passes structural validation, the
+     * prompt carries it as JSON with the follow-up rule so the LLM returns
+     * the complete updated spec; a structurally invalid previous spec is
+     * ignored (the question is treated as a new one) rather than rejected.
+     * The same question checks as {@link #generate(String)} apply.
+     */
+    public DashboardResult generate(String question, DashboardSpec previous) {
         if (question == null || question.isBlank()) {
             throw new IllegalArgumentException("question is required");
         }
@@ -69,7 +85,8 @@ public class DashboardGenerator {
             throw new IllegalArgumentException("question must be at most "
                     + MAX_QUESTION_LENGTH + " characters, found " + question.length());
         }
-        List<LlmChatClient.Message> messages = prompt.messages(question);
+        String previousJson = usablePreviousSpecJson(previous);
+        List<LlmChatClient.Message> messages = prompt.messages(question, previousJson);
         String firstReply = client.complete(messages);
         Attempt first = attempt(firstReply);
         if (first.isValid()) {
@@ -82,6 +99,29 @@ public class DashboardGenerator {
                 second.spec() == null ? "failed" : "succeeded", question.length(),
                 second.attempts());
         return second;
+    }
+
+    /**
+     * The JSON of a previous spec the prompt may carry, or null when there is
+     * none or it is structurally invalid: an invalid previous spec is ignored
+     * (the question is answered as a new one), never rejected.
+     */
+    private String usablePreviousSpecJson(DashboardSpec previous) {
+        if (previous == null) {
+            return null;
+        }
+        if (!DashboardSpecValidator.validateStructure(previous).isValid()) {
+            log.info("Ignoring structurally invalid previous dashboard spec; answering as a "
+                    + "new question");
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(previous);
+        } catch (JsonProcessingException e) {
+            log.warn("Previous dashboard spec could not be serialised; answering as a new "
+                    + "question: {}", e.getMessage());
+            return null;
+        }
     }
 
     /**

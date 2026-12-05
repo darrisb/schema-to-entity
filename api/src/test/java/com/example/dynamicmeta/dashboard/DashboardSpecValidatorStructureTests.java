@@ -186,6 +186,37 @@ class DashboardSpecValidatorStructureTests {
     }
 
     @Test
+    void tooLongWidgetDescriptionIsReported() {
+        DashboardWidget widget = new DashboardWidget("w1", DashboardWidget.TYPE_KPI, "Total",
+                "x".repeat(301), ENTITY,
+                List.of(), List.of("sum:amount"), Map.of(), List.of(), null, null, null,
+                List.of("sum_amount"), null);
+
+        DashboardValidationResult result = DashboardSpecValidator.validateStructure(
+                new DashboardSpec("Revenue overview", List.of(widget)));
+
+        assertThat(result.errors()).containsExactly(
+                "w1: description must be at most 300 characters, found 301");
+    }
+
+    @Test
+    void nullBlankOrShortWidgetDescriptionIsAccepted() {
+        // Description is optional: absent, blank and exactly-300 are all fine.
+        for (String description : List.of("", "   ", "x".repeat(300))) {
+            DashboardWidget widget = new DashboardWidget("w1", DashboardWidget.TYPE_KPI, "Total",
+                    description, ENTITY,
+                    List.of(), List.of("sum:amount"), Map.of(), List.of(), null, null, null,
+                    List.of("sum_amount"), null);
+
+            assertThat(DashboardSpecValidator.validateStructure(
+                    new DashboardSpec("Revenue overview", List.of(widget))).isValid()).isTrue();
+        }
+        assertThat(DashboardSpecValidator.validateStructure(
+                new DashboardSpec("Revenue overview", List.of(kpi("w1", "Total"))))
+                .isValid()).isTrue();
+    }
+
+    @Test
     void unknownFormatIsReported() {
         DashboardValidationResult result = DashboardSpecValidator.validateStructure(
                 new DashboardSpec("Revenue overview",

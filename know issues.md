@@ -296,7 +296,12 @@ accept and manage the lifecycle risk explicitly.
 `schema-to-entity.dashboard-llm-url`: the user's question, and the compact schema summary
 of every configured source — table and column names, overlay labels and descriptions.
 No row data and no sampled values are sent (the prompt never uses `values=true`), but the
-schema structure itself may be sensitive. Anyone who can reach the endpoint can make the
+schema structure itself may be sensitive. A **follow-up** request also carries the current
+spec — the widget definitions already derived from that schema — as `previous`. And
+`POST /api/dashboards/summary` sends, per widget, its title, description and its
+**aggregated facts**: the small list of labels and numbers the server computed from the
+widget's own query result (totals, highest, lowest, point counts, trend changes) — facts,
+not raw rows. Anyone who can reach the endpoint can make the
 server send that content to the configured server, and the endpoint has no authentication
 of its own — like the rest of the admin API (issues 8, 9, 11, 13, 14). Use a **local or
 otherwise trusted** LLM server; the demo defaults to `http://localhost:8080/v1`
@@ -310,6 +315,8 @@ otherwise trusted** LLM server; the demo defaults to `http://localhost:8080/v1`
 | No row data | The prompt sends only the schema summary (names, labels, descriptions) and the question; sampled values are never included | always on |
 | Spec only | The LLM returns a JSON spec; it never produces numbers, HTML or SQL | always on |
 | Validation | Every widget is turned into the parameter map the data endpoints receive and run through the real parsers against the cached schema before the spec is served; a second failed answer returns `422` with the errors | always on |
+| Facts only | The summary prompt (used by `/api/dashboards/summary`) sends each widget's aggregated facts — labels and numbers computed from its rows — never the rows themselves | always on |
+| Number check | A summary survives only when every number it mentions is backed by that widget's facts (within 1% of a fact value, scaled thousands/millions/billions only when the text writes the scale, years and days of month only when a fact label carries them); a failing summary is dropped and the facts are still returned | always on |
 | Read-only | Widgets fetch later through the normal read-only data API; nothing in the dashboard path writes to a source | always on |
 | Secret redaction | The API key is redacted from chat error messages | always on |
 
@@ -322,7 +329,10 @@ otherwise trusted** LLM server; the demo defaults to `http://localhost:8080/v1`
    the question meant. The LLM can, for example, answer "revenue" by counting **unpaid**
    invoices or summing the wrong column, and the spec passes. The dashboard then faithfully
    displays an incorrect number, which is worse than an error because nothing flags it.
-   A planned **metrics layer** — semantic definitions of metrics (revenue, active users,
+   The summary number check catches **invented** numbers — a sentence quoting a figure no
+   fact backs never reaches the caller — but it cannot catch a **wrong interpretation**: a
+   fully backed summary still confidently explains whatever the spec chose to measure. A
+   planned **metrics layer** — semantic definitions of metrics (revenue, active users,
    …) attached to entities and columns, which the LLM picks from instead of composing
    its own group/metric pairs — is how this will be addressed.
 

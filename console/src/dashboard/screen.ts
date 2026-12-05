@@ -12,10 +12,25 @@
  * (data-ds-status=error, data-ds-error), exactly like the data screen's
  * table; only generation failures use the screen banner above the grid.
  *
+ * SM-004: once the widgets have their data, the screen asks
+ * summarizeDashboard once for the whole dashboard — marking every card
+ * 'Writing summaries…' while that call runs — and shows each widget's
+ * checked summary under it (showSummary in render.ts). A 404 (summaries off,
+ * which the client resolves to null) leaves no trace; a failed call is a
+ * small muted note per card and never hides a chart.
+ *
  * The last five successful questions are remembered in memory only (no
  * storage) and offered back as quick-pick buttons under the input; clicking
  * one refills the input and generates again. The microphone button comes
  * from speech.ts and is hidden when the runtime has no speech recognition.
+ *
+ * FU-001: while a dashboard is on screen the Generate button reads 'Update
+ * dashboard' and every question is sent with the current spec as previous,
+ * so the API answers with the complete updated spec (follow-up generation);
+ * the new 'New dashboard' button clears the current spec and the results,
+ * making the next question start a fresh dashboard again. Clearing also
+ * retires the dashboard an in-flight answer belongs to: when that answer
+ * arrives it is dropped rather than redrawing the cleared screen.
  *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
@@ -25,9 +40,16 @@ import { ApiError, type ApiClient } from "../api/client.js";
 import type {
   DashboardResult,
   DashboardSpec,
+  DashboardSummaries,
   DashboardWidget,
 } from "../api/types.js";
-import { createWidgetCard } from "./render.js";
+import {
+  clearSummary,
+  createWidgetCard,
+  showSummary,
+  showSummaryFailure,
+  showSummaryPending,
+} from "./render.js";
 import {
   widgetRows,
   widgetUrl,
@@ -85,6 +107,18 @@ export function startAsk(
     void begin(generate);
   });
 
+  /** Clears the current spec so the next question starts a fresh dashboard. */
+  const newButton = document.createElement("ui-button");
+  newButton.setAttribute("label", "New dashboard");
+  newButton.setAttribute("variant", "secondary");
+  newButton.setAttribute("data-action", "new-dashboard");
+  newButton.hidden = true;
+  newButton.addEventListener("click", () => {
+    clearDashboard();
+    clearError();
+    clearStatus();
+  });
+
   const status = document.createElement("ui-text");
   status.setAttribute("data-info", "status");
   status.setAttribute("content", "");
@@ -102,6 +136,7 @@ export function startAsk(
   askRow.className = "ask-controls";
   askRow.appendChild(questionInput);
   askRow.appendChild(generateButton);
+  askRow.appendChild(newButton);
   askRow.appendChild(micButton);
   ask.appendChild(askRow);
   ask.appendChild(quickPicks);
@@ -125,6 +160,21 @@ export function startAsk(
 
   /** The widgets currently on screen, in render order. */
   let dashboard: { widget: DashboardWidget; card: HTMLElement }[] = [];
+
+  /**
+   * The spec currently on screen. Sending it as the previous spec turns the
+   * next question into a follow-up that updates this dashboard; it is null
+   * whenever the results grid is empty (fresh screen, cleared or failed
+   * generate, or the New dashboard button).
+   */
+  let currentSpec: DashboardSpec | null = null;
+
+  /**
+   * Counts the dashboards this screen has started over. Clearing the results
+   * while a generate is in flight raises it, so the answer of a discarded
+   * dashboard is dropped instead of repopulating the cleared screen.
+   */
+  let dashboardGeneration = 0;
 
   /** Screen work in flight (generates, widget loads); the queue drains to zero. */
   let inFlight = 0;
@@ -166,10 +216,30 @@ export function startAsk(
     status.setAttribute("content", "");
   }
 
-  /** Clears the results area down to an empty grid. */
+  /**
+   * Clears the results area down to an empty grid and forgets the spec, raising
+   * the generation so an answer still in flight belongs to no dashboard.
+   */
   function clearDashboard(): void {
+    dashboardGeneration += 1;
     dashboard = [];
+    currentSpec = null;
+    updateControls();
     results.replaceChildren(gridElement([]));
+  }
+
+  /**
+   * Keeps the controls in step with the dashboard: while a spec is on
+   * screen Generate reads 'Update dashboard' (the question becomes a
+   * follow-up) and New dashboard is offered; otherwise it reads 'Generate'
+   * and New dashboard hides.
+   */
+  function updateControls(): void {
+    generateButton.setAttribute(
+      "label",
+      currentSpec === null ? "Generate" : "Update dashboard",
+    );
+    newButton.hidden = currentSpec === null;
   }
 
   /** Rebuilds the quick-pick row from the remembered questions. */
@@ -258,10 +328,57 @@ export function startAsk(
       widget,
       card: createWidgetCard(widget),
     }));
-    results.replaceChildren(title, gridElement(dashboard.map((entry) => entry.card)));
+    const entries = dashboard;
+    results.replaceChildren(title, gridElement(entries.map((entry) => entry.card)));
     await Promise.all(
-      dashboard.map((entry) => loadWidget(entry.widget, entry.card)),
+      entries.map((entry) => loadWidget(entry.widget, entry.card)),
     );
+    await loadSummaries(spec, entries);
+  }
+
+  /**
+   * One summary pass over the rendered dashboard: mark every card pending,
+   * ask the API once, then fill each card. A null answer means summaries are
+   * off server-side — the pending notes simply disappear. A failed call is a
+   * muted note per card; the widget queries and their charts are untouched.
+   */
+  async function loadSummaries(
+    spec: DashboardSpec,
+    entries: { widget: DashboardWidget; card: HTMLElement }[],
+  ): Promise<void> {
+    if (entries.length === 0) {
+      return;
+    }
+    for (const entry of entries) {
+      showSummaryPending(entry.card);
+    }
+    let summaries: DashboardSummaries | null;
+    try {
+      summaries = await client.summarizeDashboard(spec);
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? `Summary unavailable: ${error.message}`
+          : "Summary unavailable — check that the API is reachable.";
+      for (const entry of entries) {
+        showSummaryFailure(entry.card, message);
+      }
+      return;
+    }
+    if (summaries === null) {
+      for (const entry of entries) {
+        clearSummary(entry.card);
+      }
+      return;
+    }
+    for (const entry of entries) {
+      const summary = summaries.summaries[entry.widget.id];
+      if (summary === undefined) {
+        clearSummary(entry.card);
+      } else {
+        showSummary(entry.card, summary);
+      }
+    }
   }
 
   /** One generate run: status and disabled button, then the outcome. */
@@ -272,11 +389,20 @@ export function startAsk(
       clearDashboard();
       return;
     }
+    const generation = dashboardGeneration;
     generateButton.setAttribute("disabled", "");
     showStatus("Building dashboard…");
     clearError();
     try {
-      const result: DashboardResult = await client.generateDashboard(question);
+      const result: DashboardResult = await client.generateDashboard(
+        question,
+        currentSpec,
+      );
+      if (generation !== dashboardGeneration) {
+        // The dashboard this answer belongs to was cleared (New dashboard)
+        // while the request ran: drop it, the screen stays fresh.
+        return;
+      }
       if (result.spec === null) {
         // The LLM could not produce a spec: show the validation errors.
         showError(
@@ -289,7 +415,18 @@ export function startAsk(
       }
       rememberQuestion(question);
       await renderDashboard(result.spec);
+      if (generation !== dashboardGeneration) {
+        // Cleared while the widgets and summaries loaded: the cards are gone
+        // with it, so nothing of this spec becomes the dashboard to update.
+        return;
+      }
+      // The rendered spec is what the next question updates as a follow-up.
+      currentSpec = result.spec;
+      updateControls();
     } catch (error) {
+      if (generation !== dashboardGeneration) {
+        return;
+      }
       showError(
         error instanceof ApiError
           ? error.message

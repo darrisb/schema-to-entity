@@ -162,34 +162,43 @@ public final class SelectBuilder {
     private void appendWhere(StringBuilder sql, EntityModel entity, QuerySpec query,
                              List<Object> parameters) {
         appendWhere(sql, entity, query.equals(), query.notEquals(), query.contains(),
-                query.nullChecks(), query.ranges(), parameters);
+                query.nullChecks(), query.ranges(), parameters, null);
     }
 
+    /**
+     * Appends the AND-joined WHERE clause for the filter maps. When
+     * {@code tableAlias} is given, every column reference is qualified with it
+     * — an aggregate that joins a linked table needs {@code b.status}, not an
+     * ambiguous {@code status}. A null alias qualifies nothing, so row-query
+     * callers keep their SQL unchanged.
+     */
     void appendWhere(StringBuilder sql, EntityModel entity,
                      Map<String, Object> equals, Map<String, Object> notEquals,
                      Map<String, String> contains, Map<String, Boolean> nullChecks,
-                     List<QuerySpec.RangeFilter> ranges, List<Object> parameters) {
+                     List<QuerySpec.RangeFilter> ranges, List<Object> parameters,
+                     String tableAlias) {
+        String base = tableAlias == null ? "" : tableAlias + ".";
         List<String> clauses = new ArrayList<>();
         for (Map.Entry<String, Object> entry : equals.entrySet()) {
-            clauses.add(quote(resolveColumn(entity, entry.getKey())) + " = ?");
+            clauses.add(base + quote(resolveColumn(entity, entry.getKey())) + " = ?");
             parameters.add(entry.getValue());
         }
         for (Map.Entry<String, Object> entry : notEquals.entrySet()) {
-            clauses.add(quote(resolveColumn(entity, entry.getKey())) + " <> ?");
+            clauses.add(base + quote(resolveColumn(entity, entry.getKey())) + " <> ?");
             parameters.add(entry.getValue());
         }
         for (Map.Entry<String, String> entry : contains.entrySet()) {
-            clauses.add("LOWER(" + quote(resolveColumn(entity, entry.getKey())) + ")"
+            clauses.add("LOWER(" + base + quote(resolveColumn(entity, entry.getKey())) + ")"
                     + " LIKE LOWER(?) ESCAPE '" + LIKE_ESCAPE + "'");
             parameters.add("%" + escapeLike(entry.getValue()) + "%");
         }
         for (QuerySpec.RangeFilter range : ranges) {
-            clauses.add(quote(resolveColumn(entity, range.column())) + " "
+            clauses.add(base + quote(resolveColumn(entity, range.column())) + " "
                     + range.operator().sql() + " ?");
             parameters.add(range.value());
         }
         for (Map.Entry<String, Boolean> entry : nullChecks.entrySet()) {
-            clauses.add(quote(resolveColumn(entity, entry.getKey()))
+            clauses.add(base + quote(resolveColumn(entity, entry.getKey()))
                     + (entry.getValue() ? " IS NULL" : " IS NOT NULL"));
         }
         if (!clauses.isEmpty()) {

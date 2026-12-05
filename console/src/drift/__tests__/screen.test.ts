@@ -135,6 +135,7 @@ function fakeClient(
       }
     },
     generateDashboard: fail,
+    summarizeDashboard: fail,
     queryAggregate: fail,
     getJson: fail,
   };
@@ -320,6 +321,9 @@ test("a getDrift failure is shown in the screen error area", async () => {
     acceptDrift: async () => DEMO,
     confirmRename: async () => {},
     generateDashboard: async () => {
+      throw new Error("no");
+    },
+    summarizeDashboard: async () => {
       throw new Error("no");
     },
     queryAggregate: async () => {

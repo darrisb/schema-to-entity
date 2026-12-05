@@ -11,6 +11,8 @@
 
 import type {
   AggregateResult,
+  DashboardSpec,
+  DashboardSummaries,
   DataPage,
   DriftReport,
   DashboardResult,
@@ -64,8 +66,11 @@ export interface ApiClient {
   acceptDrift(source: string, fingerprint: string): Promise<DriftReport>;
   /** Move overlay edits from one id to another after a confirmed rename; returns 204. */
   confirmRename(source: string, from: string, to: string): Promise<void>;
-  /** Asks the LLM-backed endpoint for a validated dashboard spec. */
-  generateDashboard(question: string): Promise<DashboardResult>;
+  /** Asks the LLM-backed endpoint for a validated dashboard spec. A previous
+   * spec turns the question into a follow-up that updates that dashboard. */
+  generateDashboard(question: string, previous?: DashboardSpec | null): Promise<DashboardResult>;
+  /** Checked summaries for a spec; null when summaries are off (HTTP 404). */
+  summarizeDashboard(spec: DashboardSpec): Promise<DashboardSummaries | null>;
   /** Runs one aggregate widget query by its full URL. */
   queryAggregate(url: string): Promise<AggregateResult>;
   /** Plain GET of any API URL, with the parsed JSON out. */
@@ -108,12 +113,12 @@ function messageFromBody(body: unknown, response: Response): string {
 }
 
 /**
- * The generate endpoint answers 422 with {"errors": [...], "attempts": n}
- * when the LLM could not produce a valid spec; the message lists every
- * error so the caller can show what went wrong. Other failure shapes fall
- * back to the usual body fields and status text.
+ * The generate and summary endpoints answer 422 with {"errors": [...]}
+ * when the spec could not be used; the message lists every error so the
+ * caller can show what went wrong. Other failure shapes fall back to the
+ * usual body fields and status text.
  */
-async function readGenerateErrorMessage(response: Response): Promise<string> {
+async function readDashboardErrorMessage(response: Response): Promise<string> {
   let body: unknown = null;
   try {
     body = await response.json();
@@ -135,23 +140,54 @@ async function readGenerateErrorMessage(response: Response): Promise<string> {
 }
 
 /**
- * Asks for a dashboard: POST /api/dashboards/generate with the question.
- * Unlike the other calls, 422 carries the spec errors list, so it builds
- * its message from that body before falling back to the shared one.
+ * Asks for a dashboard: POST /api/dashboards/generate with the question and,
+ * for a follow-up, the current spec as previous. Unlike the other calls, 422
+ * carries the spec errors list, so it builds its message from that body
+ * before falling back to the shared one.
  */
 async function postGenerate(
   fetchImpl: FetchImpl,
   question: string,
+  previous?: DashboardSpec | null,
 ): Promise<DashboardResult> {
+  const payload: { question: string; previous?: DashboardSpec } = { question };
+  if (previous) {
+    payload.previous = previous;
+  }
   const response = await fetchImpl("/api/dashboards/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw new ApiError(response.status, await readGenerateErrorMessage(response));
+    throw new ApiError(response.status, await readDashboardErrorMessage(response));
   }
   return (await response.json()) as DashboardResult;
+}
+
+/**
+ * Asks for summaries: POST /api/dashboards/summary with the spec. A 404 means
+ * the feature is switched off server-side (dashboard-summaries-enabled is
+ * false), which is a normal state, not a failure: the promise resolves to
+ * null so callers can simply skip showing summaries. Any other non-2xx keeps
+ * the usual ApiError behaviour, with the 422 errors list read from the body.
+ */
+async function postSummaries(
+  fetchImpl: FetchImpl,
+  spec: DashboardSpec,
+): Promise<DashboardSummaries | null> {
+  const response = await fetchImpl("/api/dashboards/summary", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ spec }),
+  });
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, await readDashboardErrorMessage(response));
+  }
+  return (await response.json()) as DashboardSummaries;
 }
 
 /** One request: JSON in when a body is given, parsed JSON or undefined out. */
@@ -258,8 +294,12 @@ export function createClient(fetchImpl: FetchImpl = fetch): ApiClient {
       return request<void>(fetchImpl, "POST", path, { from, to });
     },
 
-    generateDashboard(question) {
-      return postGenerate(fetchImpl, question);
+    generateDashboard(question, previous) {
+      return postGenerate(fetchImpl, question, previous);
+    },
+
+    summarizeDashboard(spec) {
+      return postSummaries(fetchImpl, spec);
     },
 
     queryAggregate(url) {

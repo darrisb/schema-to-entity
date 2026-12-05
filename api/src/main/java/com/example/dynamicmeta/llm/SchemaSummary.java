@@ -26,6 +26,7 @@ import com.example.dynamicmeta.data.SourceSchema;
 import com.example.dynamicmeta.data.SqlStatement;
 import com.example.dynamicmeta.graph.GraphColumn;
 import com.example.dynamicmeta.graph.GraphEntity;
+import com.example.dynamicmeta.graph.GraphIds;
 import com.example.dynamicmeta.graph.GraphRelationship;
 import com.example.dynamicmeta.graph.OverlayApplier;
 import com.example.dynamicmeta.graph.OverlayStore;
@@ -39,6 +40,8 @@ import org.slf4j.LoggerFactory;
 public final class SchemaSummary {
 
     private static final int MAX_VALUES = 20;
+    /** Target columns named per outgoing link, so summaries stay compact. */
+    private static final int MAX_LINKED_COLUMNS = 6;
     private static final Logger log = LoggerFactory.getLogger(SchemaSummary.class);
 
     private final SchemaGraphBuilder graphBuilder;
@@ -78,7 +81,7 @@ public final class SchemaSummary {
                 columns.add(new Column(column.name(), column.category().name(),
                         column.label(), column.description(), values));
             }
-            List<String> links = links(entity, graph.relationships());
+            List<String> links = links(entity, graph);
             entities.add(new Entity(entity.id(), entity.kind(), entity.keyColumns(),
                     entity.label(), entity.description(), columns, links));
         }
@@ -187,20 +190,51 @@ public final class SchemaSummary {
                 : (int) Math.max(1L, Math.ceilDiv(queryTimeout.toMillis(), 1000L));
     }
 
-    private static List<String> links(GraphEntity entity, List<GraphRelationship> relationships) {
+    /**
+     * The usable links of one entity, from declared and confirmed
+     * relationships only (proposed and rejected ones are invisible here, as
+     * everywhere). An outgoing link — the one a related aggregate group can
+     * follow with {@code fk_column->target_column} — names the target entity
+     * and up to {@value #MAX_LINKED_COLUMNS} of its columns, so the reader
+     * sees what can be grouped by there:
+     * {@code department_id -> operations:departments (id, name)}. An
+     * incoming link keeps its plain {@code column <- other.entity.column}
+     * form; it points at this entity and follows no group.
+     */
+    private static List<String> links(GraphEntity entity, SchemaGraph graph) {
         List<String> links = new ArrayList<>();
         String prefix = entity.id() + ".";
-        for (GraphRelationship relationship : relationships) {
+        for (GraphRelationship relationship : graph.relationships()) {
             if (!GraphRelationship.DECLARED.equals(relationship.status())
                     && !GraphRelationship.CONFIRMED.equals(relationship.status())) continue;
             if (relationship.to().startsWith(prefix)) {
                 links.add(shortColumn(relationship.to()) + " <- " + relationship.from());
             } else if (relationship.from().startsWith(prefix)) {
-                links.add(shortColumn(relationship.from()) + " -> " + relationship.to());
+                links.add(shortColumn(relationship.from()) + " -> "
+                        + outgoingLink(relationship.to(), graph));
             }
         }
         links.sort(String::compareTo);
         return List.copyOf(links);
+    }
+
+    /** The target entity of an outgoing link plus its first columns. */
+    private static String outgoingLink(String targetColumnId, SchemaGraph graph) {
+        GraphIds.ColumnId target = GraphIds.parseColumnId(targetColumnId);
+        String entityId = GraphIds.entityId(target.source(), target.entity());
+        List<String> columns = graph.entities().stream()
+                .filter(candidate -> candidate.id().equals(entityId))
+                .findFirst().map(candidate -> candidate.columns().stream()
+                        .map(column -> column.name().toLowerCase(java.util.Locale.ROOT))
+                        .toList())
+                .orElse(List.of());
+        if (columns.isEmpty()) {
+            return entityId;
+        }
+        int kept = Math.min(columns.size(), MAX_LINKED_COLUMNS);
+        String names = String.join(", ", columns.subList(0, kept))
+                + (columns.size() > kept ? ", ..." : "");
+        return entityId + " (" + names + ")";
     }
 
     private static String shortColumn(String id) {

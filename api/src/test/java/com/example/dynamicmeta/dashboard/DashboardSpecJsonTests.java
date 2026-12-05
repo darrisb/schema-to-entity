@@ -20,6 +20,7 @@ class DashboardSpecJsonTests {
                   "title": "Revenue overview",
                   "widgets": [
                     { "id": "w1", "type": "kpi", "title": "Paid invoice total",
+                      "description": "Sum of paid invoices; cancelled orders excluded",
                       "entity": "billing:invoices",
                       "groupBy": [],
                       "metrics": ["sum:amount", "count"],
@@ -46,6 +47,8 @@ class DashboardSpecJsonTests {
         assertThat(spec.title()).isEqualTo("Revenue overview");
         assertThat(spec.widgets()).hasSize(3);
         assertThat(spec.widgets().get(0).type()).isEqualTo(DashboardWidget.TYPE_KPI);
+        assertThat(spec.widgets().get(0).description())
+                .isEqualTo("Sum of paid invoices; cancelled orders excluded");
         assertThat(spec.widgets().get(0).entity()).isEqualTo("billing:invoices");
         assertThat(spec.widgets().get(0).metrics()).containsExactly("sum:amount", "count");
         assertThat(spec.widgets().get(0).filters())
@@ -56,6 +59,7 @@ class DashboardSpecJsonTests {
         assertThat(spec.widgets().get(0).format()).isEqualTo(DashboardWidget.FORMAT_CURRENCY);
 
         assertThat(spec.widgets().get(1).type()).isEqualTo(DashboardWidget.TYPE_LINE_CHART);
+        assertThat(spec.widgets().get(1).description()).isNull();
         assertThat(spec.widgets().get(1).groupBy()).containsExactly("created_at:month");
         assertThat(spec.widgets().get(1).x()).isEqualTo("created_at_month");
 

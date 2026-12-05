@@ -54,6 +54,7 @@ public final class DataQueryService {
     private final Duration queryTimeout;
     private final boolean graphEnabled;
     private final Supplier<RelationshipExpander> relationshipExpander;
+    private final Supplier<RelatedGroupResolver> relatedGroupResolver;
 
     public DataQueryService(SourceRegistry registry,
                             SchemaCache schemaCache,
@@ -66,6 +67,15 @@ public final class DataQueryService {
                             QueryParameterParser queryParameterParser,
                             SchemaToEntityProperties properties,
                             Supplier<RelationshipExpander> relationshipExpander) {
+        this(registry, schemaCache, queryParameterParser, properties, relationshipExpander,
+                () -> null);
+    }
+
+    public DataQueryService(SourceRegistry registry, SchemaCache schemaCache,
+                            QueryParameterParser queryParameterParser,
+                            SchemaToEntityProperties properties,
+                            Supplier<RelationshipExpander> relationshipExpander,
+                            Supplier<RelatedGroupResolver> relatedGroupResolver) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.schemaCache = Objects.requireNonNull(schemaCache, "schemaCache");
         this.queryParameterParser = Objects.requireNonNull(queryParameterParser,
@@ -77,6 +87,8 @@ public final class DataQueryService {
         this.graphEnabled = properties.isGraphEnabled();
         this.relationshipExpander = Objects.requireNonNull(relationshipExpander,
                 "relationshipExpander");
+        this.relatedGroupResolver = Objects.requireNonNull(relatedGroupResolver,
+                "relatedGroupResolver");
     }
 
     /**
@@ -324,18 +336,170 @@ public final class DataQueryService {
         SourceSchema schema = schemaCache.get(source);
         EntityModel model = schema.entity(entity);
         AggregateSpec spec = aggregateParameterParser.parse(model, parameters);
+        List<ResolvedGroup> resolved = resolveRelatedGroups(source, model, spec);
+        List<String> groups = spec.groupBy().stream()
+                .map(AggregateSpec.Group::outputName).toList();
+        if (resolved.stream().anyMatch(DataQueryService::crossSourceGroup)) {
+            return aggregateAcrossSources(source, schema, model, spec, resolved, groups);
+        }
         DatabaseType databaseType = databaseType(schema);
         AggregateBuilder builder = new AggregateBuilder(
                 databaseType, schema.catalog(), schema.schema());
-        SqlStatement select = builder.aggregate(model, spec);
-        List<String> metrics = builder.metricAliases(model, spec);
+        SqlStatement select = builder.aggregate(model, spec, resolved);
+        List<String> metrics = builder.metricAliases(model, spec, resolved);
 
         try (Connection connection = registry.get(source).getConnection()) {
             List<Map<String, Object>> rows = executeRows(connection, select, spec.limit());
-            List<String> groups = spec.groupBy().stream()
-                    .map(AggregateSpec.Group::column).toList();
             return new AggregateResult(groups, metrics, rows);
         }
+    }
+
+    /** Hard cap on the step-1 base groups of a cross-source aggregate (RG-004). */
+    private static final int MAX_CROSS_SOURCE_GROUPS = 5000;
+    /** Distinct link values queried per IN statement in step 2 (RG-004). */
+    private static final int CROSS_SOURCE_LOOKUP_BATCH = 500;
+
+    /**
+     * RG-004: runs an aggregate that groups by a column of a table in another
+     * database in two steps. Step 1 runs the same aggregate with every
+     * cross-source group rewritten to a plain group on its link column — no
+     * limit, because the rows are merged afterwards — capped at
+     * {@value #MAX_CROSS_SOURCE_GROUPS} base groups. Step 2 looks up the
+     * target column for the distinct non-null link values in the other
+     * database, {@value #CROSS_SOURCE_LOOKUP_BATCH} keys per IN statement; a
+     * date-bucketed group takes the first day of its bucket from that lookup,
+     * so the merge groups exactly what a SQL bucket would have.
+     * Step 3 hands both to {@link CrossSourceGroupMerger}, which merges and
+     * sorts in Java. Plain and same-source joined groups ride along in step 1
+     * unchanged.
+     */
+    private AggregateResult aggregateAcrossSources(String source, SourceSchema schema,
+                                                   EntityModel model, AggregateSpec spec,
+                                                   List<ResolvedGroup> resolved,
+                                                   List<String> groups) throws SQLException {
+        List<ResolvedGroup> basePlan = resolved.stream()
+                .map(DataQueryService::withoutLink)
+                .toList();
+        AggregateSpec baseSpec = new AggregateSpec(
+                basePlan.stream().map(ResolvedGroup::group).toList(), spec.metrics(),
+                spec.equals(), spec.notEquals(), spec.contains(), spec.nullChecks(),
+                spec.ranges(), null, null);
+        AggregateBuilder builder = new AggregateBuilder(
+                databaseType(schema), schema.catalog(), schema.schema());
+        SqlStatement select = builder.aggregate(model, baseSpec, basePlan);
+        List<String> metrics = builder.metricAliases(model, baseSpec, basePlan);
+
+        List<Map<String, Object>> baseRows;
+        try (Connection connection = registry.get(source).getConnection()) {
+            baseRows = executeRows(connection, select, MAX_CROSS_SOURCE_GROUPS + 1);
+        }
+        if (baseRows.size() > MAX_CROSS_SOURCE_GROUPS) {
+            throw new IllegalArgumentException("too many groups to combine across databases; "
+                    + "add a filter");
+        }
+
+        List<CrossSourceGroupMerger.Replacement> replacements = new ArrayList<>();
+        for (ResolvedGroup plan : resolved) {
+            if (crossSourceGroup(plan)) {
+                replacements.add(new CrossSourceGroupMerger.Replacement(
+                        plan.group().column(), plan.group().outputName(),
+                        plan.targetKey(), targetValues(plan, baseRows)));
+            }
+        }
+        List<CrossSourceGroupMerger.GroupOutput> outputs = spec.groupBy().stream()
+                .map(group -> new CrossSourceGroupMerger.GroupOutput(
+                        group.outputName(), group.bucket() != null))
+                .toList();
+        List<CrossSourceGroupMerger.MetricOutput> metricOutputs = new ArrayList<>();
+        for (int i = 0; i < spec.metrics().size(); i++) {
+            metricOutputs.add(new CrossSourceGroupMerger.MetricOutput(
+                    metrics.get(i), spec.metrics().get(i).function()));
+        }
+        List<Map<String, Object>> rows = CrossSourceGroupMerger.merge(baseRows, outputs,
+                replacements, metricOutputs, spec.sort(), spec.limit());
+        return new AggregateResult(groups, metrics, rows);
+    }
+
+    /** True when the plan groups by a linked column reached through another database. */
+    private static boolean crossSourceGroup(ResolvedGroup plan) {
+        return plan.related() && !plan.sameSource();
+    }
+
+    /** Rewrites a cross-source plan to a plain group on its link column for step 1. */
+    private static ResolvedGroup withoutLink(ResolvedGroup plan) {
+        if (!crossSourceGroup(plan)) {
+            return plan;
+        }
+        return ResolvedGroup.plain(
+                new AggregateSpec.Group(plan.group().column(), (DateBucket) null));
+    }
+
+    /**
+     * RG-004 step 2: the target value of every distinct non-null link value,
+     * keyed for lookup through {@link #matchKey} on the target key column.
+     * A date-bucketed group stores the first day of the bucket instead,
+     * computed by {@link DateBucketValue} because the bucket cannot run as
+     * SQL in the base database. The query runs on the target source's own
+     * builder and connection with the same bound-IN statement expansion
+     * uses, {@value #CROSS_SOURCE_LOOKUP_BATCH} values per statement.
+     */
+    private Map<Object, Object> targetValues(ResolvedGroup plan,
+                                             List<Map<String, Object>> baseRows)
+            throws SQLException {
+        EntityModel target = plan.targetEntity();
+        ColumnModel key = plan.targetKey();
+        ColumnModel column = plan.targetColumn();
+        DateBucket bucket = plan.group().bucket();
+        List<Object> values = new ArrayList<>();
+        Set<Object> seenKeys = new LinkedHashSet<>();
+        for (Map<String, Object> row : baseRows) {
+            Object value = bindable(value(row, plan.group().column()), key);
+            if (value != null && seenKeys.add(matchKey(value, key))) {
+                values.add(value);
+            }
+        }
+        Map<Object, Object> targets = new LinkedHashMap<>();
+        if (values.isEmpty()) {
+            return targets;
+        }
+        SourceSchema targetSchema = schemaCache.get(plan.targetSource());
+        SelectBuilder targetBuilder = builder(targetSchema);
+        try (Connection connection = registry.get(plan.targetSource()).getConnection()) {
+            for (int from = 0; from < values.size(); from += CROSS_SOURCE_LOOKUP_BATCH) {
+                List<Object> batch = values.subList(from,
+                        Math.min(from + CROSS_SOURCE_LOOKUP_BATCH, values.size()));
+                SqlStatement lookup = targetBuilder.selectIn(target, key.name(), batch);
+                for (Map<String, Object> match : executeRows(connection, lookup, batch.size())) {
+                    Object found = value(match, column.name());
+                    targets.putIfAbsent(matchKey(value(match, key.name()), key),
+                            bucket == null ? found : DateBucketValue.firstDay(bucket, found));
+                }
+            }
+        }
+        return targets;
+    }
+
+    /**
+     * RG-002/RG-003: every group becomes a plan before the builder runs.
+     * Plain groups pass through without touching the graph. A related group
+     * needs the graph to find its link: without it (or without an injected
+     * resolver) the request is refused, and with it the plan is resolved and
+     * handed on, where a same-source link becomes a SQL join and a
+     * cross-source link is read in two steps by {@link #aggregateAcrossSources}.
+     */
+    private List<ResolvedGroup> resolveRelatedGroups(String source, EntityModel model,
+                                                     AggregateSpec spec) {
+        if (spec.groupBy().stream().noneMatch(group -> group.relatedColumn() != null)) {
+            return spec.groupBy().stream().map(ResolvedGroup::plain).toList();
+        }
+        // Same double guard as expand: graph-enabled must hold on its own, so a
+        // resolver injected into a graph-disabled service is inert.
+        RelatedGroupResolver resolver = graphEnabled ? relatedGroupResolver.get() : null;
+        if (resolver == null) {
+            throw new IllegalArgumentException(
+                    "grouping by a related table needs graph-enabled: true");
+        }
+        return resolver.resolve(source, model, spec);
     }
 
     /**

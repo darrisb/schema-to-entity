@@ -201,6 +201,38 @@ main {
   gap: 0.9rem;
 }
 
+/* The widget's plain-language description under the card title; the muted
+   colour itself comes from ui-text's color attribute. */
+.widget-description {
+  margin-bottom: 0.6rem;
+}
+
+/* SM-004: the summary area under each widget; pending and failure notes are
+   muted through ui-text's color attribute. */
+.widget-summary {
+  margin-top: 0.6rem;
+}
+
+.widget-summary-text {
+  display: block;
+}
+
+.widget-summary ui-button {
+  display: inline-block;
+  margin-top: 0.25rem;
+}
+
+/* The checked facts list, toggled by the Facts button (or shown directly
+   when the summary text was dropped). */
+.widget-facts {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--console-text-muted);
+  overflow-wrap: anywhere;
+}
+
 .widget-query {
   margin-top: 0.6rem;
   padding: 0.4rem 0.6rem;
