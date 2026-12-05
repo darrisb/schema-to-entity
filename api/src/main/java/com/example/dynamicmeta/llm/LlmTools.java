@@ -125,6 +125,13 @@ public final class LlmTools {
      * relationship; its result column is named
      * {@code fk_column_target_column[_bucket]} (for example
      * {@code department_id_name}).
+     * <p>
+     * A filter key may likewise name a column of a linked table, written
+     * {@code operator.fk_column->target_column} (for example
+     * {@code neq.order_id->status} or {@code gte.order_id->order_date}),
+     * through a declared or confirmed relationship: a same-source link
+     * filters the joined table in SQL and a cross-source link first looks up
+     * the matching target keys. Filter values are always bound parameters.
      */
     public Map<String, Object> aggregate(String entityId, List<String> group,
                                          List<String> metrics, Map<String, ?> filters,

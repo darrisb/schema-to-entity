@@ -878,7 +878,7 @@ The server validates the spec with the same validator, runs every widget query i
 | `entity` | `source:entity`, resolved against the cached schema of the named source. |
 | `groupBy` | Aggregate groups, exactly as the aggregate endpoint's `group` parameter accepts; empty for kpi totals and tables. A bucket group `column:month` buckets a date or timestamp column (buckets: `day`, `month`, `quarter`, `year`) — see "Date grouping" below. A related group `fk_column->target_column[:bucket]` groups by a column of a linked table and outputs `fk_column_target_column[_bucket]` (`department_id->name` → `department_id_name`) — see "Related groups" below. |
 | `metrics` | Aggregate metrics (`count`, `count:column`, `sum:column`, `avg:column`, `min:column`, `max:column`), exactly as the endpoint's `metric` parameter accepts; empty for tables. |
-| `filters` | At most 10 filters, the same `prefix.column` keys and value conversion the aggregate endpoint accepts. |
+| `filters` | At most 10 filters, the same `prefix.column` keys and value conversion the aggregate endpoint accepts. Kpis and charts may also use a **related filter** `operator.fk_column->target_column` (`neq.order_id->status`), resolved exactly as the endpoint resolves it — see "Related filters" below; a table widget refuses one. |
 | `fields` | Tables only: 1–12 columns to show. |
 | `sort` | Optional. For aggregate widgets an output name of the query (`created_at_month`, `sum_amount`); for tables a column name, with a leading `-` for descending. |
 | `limit` | Optional, between 1 and 100; the endpoint's own `max-page-size` still applies. |
@@ -893,7 +893,7 @@ Output names follow the aggregate endpoint, so a widget's `x`/`y` are the column
 Validation runs in two stages and collects every problem instead of stopping at the first, so the messages can be sent back to the LLM:
 
 1. **Structure** — the shape above: required fields, widget types, formats, id pattern and uniqueness, widget, title and description lengths, widget count, limits, filter count and the per-type rules (a kpi needs at least one metric, no `fields` and exactly one `y`; a bar-chart or line-chart needs at least one group, one metric and an `x`; a table has no `metrics` or `groupBy` and 1–12 `fields`).
-2. **Query** — each widget's query is checked against the cached schema. The widget is turned into the same parameter map the data endpoints receive (comma-joined `group`, `metric` and `fields`, every filter under its own key, then `sort` and `limit`) and run through the very parsers those endpoints use, so **a valid spec is exactly a query the data API accepts**: an unknown entity, column, bucket or filter value, too many filters or a bad value conversion all fail with the endpoint's own messages. Chart `x`/`y` names must match the output names the query would actually return, resolved through the same aggregate builder the endpoint uses. A related group resolves through the same graph resolver the aggregate endpoint uses — a proposed link, a missing target column or a non-combinable cross-source metric is reported as a widget error, and with the graph unavailable related groups fail exactly as they do on the endpoint.
+2. **Query** — each widget's query is checked against the cached schema. The widget is turned into the same parameter map the data endpoints receive (comma-joined `group`, `metric` and `fields`, every filter under its own key, then `sort` and `limit`) and run through the very parsers those endpoints use, so **a valid spec is exactly a query the data API accepts**: an unknown entity, column, bucket or filter value, too many filters or a bad value conversion all fail with the endpoint's own messages. Chart `x`/`y` names must match the output names the query would actually return, resolved through the same aggregate builder the endpoint uses. A related group resolves through the same graph resolver the aggregate endpoint uses — a proposed link, a missing target column or a non-combinable cross-source metric is reported as a widget error, and with the graph unavailable related groups fail exactly as they do on the endpoint. A related filter resolves the same way, its value converts against the target column, and a table widget's related filter is refused ("related filters work on charts and KPIs, not tables").
 
 If the first answer fails, every error is sent back to the LLM for exactly one correcting turn; a second failure ends with `422` and the errors. Nothing from the question or the model is ever turned into SQL: widget text only flows through these parameter maps, and values are JDBC bound parameters.
 
@@ -977,9 +977,9 @@ For “What were total sales by status last month?”, the assistant calculates 
 }
 ```
 
-The equivalent HTTP endpoint is `GET /api/data/{source}/{entity}/aggregate`, using `group=status`, `metric=sum:total`, `gte.created_at=...`, `lt.created_at=...`, `sort=-sum_total` and `limit=100`. Aggregate metrics are `count`, `count:column`, `sum:column`, `avg:column`, `min:column` and `max:column`; the implementation checks that each function is valid for the cached column type. `count` produces the alias `count`, while `count:column` produces `count_<column>` (for example, `count:status` produces `count_status`). A group may also bucket a date or timestamp column into a period — see “Date grouping” below — or read a column of a linked table as `fk_column->target_column` — see “Related groups” below.
+The equivalent HTTP endpoint is `GET /api/data/{source}/{entity}/aggregate`, using `group=status`, `metric=sum:total`, `gte.created_at=...`, `lt.created_at=...`, `sort=-sum_total` and `limit=100`. Aggregate metrics are `count`, `count:column`, `sum:column`, `avg:column`, `min:column` and `max:column`; the implementation checks that each function is valid for the cached column type. `count` produces the alias `count`, while `count:column` produces `count_<column>` (for example, `count:status` produces `count_status`). A group may also bucket a date or timestamp column into a period — see “Date grouping” below — or read a column of a linked table as `fk_column->target_column` — see “Related groups” below. A filter may name a linked table’s column the same way — see “Related filters” below.
 
-Normal and aggregate queries accept `eq.<column>`, `neq.<column>`, `contains.<column>`, `isnull.<column>`, `gt.<column>`, `gte.<column>`, `lt.<column>` and `lte.<column>` filters. `isnull` takes `true` or `false`; range filters are limited to number, date and timestamp columns. Normal row queries also support `fields`, `sort`, `limit`, `offset`, `total` and `expand`. See “Query parameters” above for the paging limits.
+Normal and aggregate queries accept `eq.<column>`, `neq.<column>`, `contains.<column>`, `isnull.<column>`, `gt.<column>`, `gte.<column>`, `lt.<column>` and `lte.<column>` filters. `isnull` takes `true` or `false`; range filters are limited to number, date and timestamp columns. Aggregate queries additionally accept a filter on a column of a linked table, `operator.fk_column->target_column` — see “Related filters” below; a row query rejects a `->` key as an unknown column. Normal row queries also support `fields`, `sort`, `limit`, `offset`, `total` and `expand`. See “Query parameters” above for the paging limits.
 
 ### Date grouping
 
@@ -1089,6 +1089,82 @@ bucketed cross-source group is accepted and bucketed in step 2 (step 1 groups on
 column, because the bucket belongs to a column the base database cannot see), so
 `group=order_id->order_date:month` groups the same rows whether or not the link crosses a
 database.
+
+### Related filters
+
+An aggregate **filter** may name a column of a linked table, written
+`operator.fk_column->target_column` — `neq.order_id->status=cancelled`,
+`gte.order_id->order_date=2025-01-01`, `eq.customer_id->region=West`. The link column
+`fk_column` is resolved against the queried entity like any filter column; the
+`target_column` is resolved against the **target table's** cached schema, case-insensitively,
+so hidden target columns are invisible here as everywhere else. The key carries no bucket or
+second arrow (at most one `->` per key), the same eight operators are accepted, and the value
+is converted with the **target column's** type by exactly the normal rules, failure messages
+naming the related key. Related filters count toward the same 10-filter limit as ordinary
+ones. In a request URL the `>` should be percent-encoded (`neq.order_id-%3Estatus`); browser
+clients such as `URLSearchParams` encode it automatically.
+
+The link rules are the related group's: only a **declared or confirmed** relationship can be
+filtered through (`RelationshipExpander.resolve`, the same lookup as `expand`), a proposed one
+is refused with a message pointing at the Relationships screen, and related filters need
+`graph-enabled: true` — without the graph the request fails ("filtering by a related table
+needs graph-enabled: true").
+
+**Same source: a condition on the join.** A filter whose target lives in the same source runs
+inside the aggregate statement: the link column's `LEFT JOIN` is the group's when the column
+is both grouped and filtered, and its own otherwise (aliases `b` for the base table, `j1`,
+`j2`, … for joins). The condition reads the joined column through its alias with a bound
+value. Because the link is a left join, a related `neq` **also keeps rows whose link matches
+nothing** — a null key or a missing target row has not been cancelled — while range filters
+drop them, as NULL fails every comparison.
+
+**Cross source: a key lookup first.** SQL cannot filter on another database, so a filter
+whose target lives in another source runs as a two-step read: one read-only
+`SELECT DISTINCT <target key>` on the target source with every filter on that link column
+ANDed together (several filters on one column share one lookup), then the base query narrows
+to the returned keys through an internal bound `IN` on the link column — keys the request
+could never send, bound in chunks of 500. A lookup that matched no keys answers with zero rows
+without touching the base table. Because the target rows are read directly rather than joined,
+a cross-source `neq` keeps its plain `<>` meaning: a base row with a null link (or one pointing
+at no target row) has no key in the list and drops.
+
+More than **5,000** matching target keys is refused before anything crosses databases
+("too many matching rows in <source>:<entity> to filter across databases; narrow the
+filter") — an `IN` list that size filters nothing worth the crossing. This cap is separate
+from the 5,000 base-group cap on cross-source related *groups*.
+
+Gross sales for 2025 by order month, cancelled orders excluded —
+`sales.order_items` links to `sales.orders` by a declared foreign key, and the group and all
+three filters follow that one link as a single join (the monthly totals are "Gross sales by
+month" in `db/seed/answer-key.md`, rows truncated):
+
+```http
+GET /api/data/sales/order_items/aggregate?group=order_id-%3Eorder_date:month&metric=sum:line_total&neq.order_id-%3Estatus=cancelled&gte.order_id-%3Eorder_date=2025-01-01&lt.order_id-%3Eorder_date=2026-01-01
+```
+
+```json
+{
+  "groups": ["order_id_order_date_month"],
+  "metrics": ["sum_line_total"],
+  "rows": [
+    { "order_id_order_date_month": "2025-01-01", "sum_line_total": 1014565.19 },
+    { "order_id_order_date_month": "2025-02-01", "sum_line_total": 1143626.66 },
+    { "order_id_order_date_month": "2025-03-01", "sum_line_total": 1273694.73 }
+  ]
+}
+```
+
+The same syntax reaches across databases once the link is confirmed: with
+`accounting:invoices.customer_id -> sales:customers.id` confirmed on the Relationships
+screen, `eq.customer_id-%3Eregion=West` first collects the West customer ids from Postgres,
+then aggregates only the MySQL invoices carrying them.
+
+**Row queries do not support related filters.** The syntax belongs to the aggregate endpoint
+only. `GET /api/data/{source}/{entity}` treats the whole `fk_column->target_column` as a
+column name and rejects it (`Unknown column 'order_id->status' for entity …`), and a dashboard
+spec refuses a related filter on a **table** widget, which runs that row query ("related
+filters work on charts and KPIs, not tables"). Reading a row's linked values stays the
+`expand` parameter's job.
 
 ### Compact schema summary
 

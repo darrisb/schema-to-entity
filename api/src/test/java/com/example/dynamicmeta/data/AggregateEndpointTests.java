@@ -266,6 +266,100 @@ class AggregateEndpointTests {
     }
 
     @Test
+    void sameSourceRelatedFiltersRunInsideTheGroupedJoin() throws Exception {
+        // RF-003: order_items joins orders once — the link column is both
+        // grouped and filtered — and the joined conditions exclude cancelled
+        // order 2 (item 3) and pre-2025 order 4 (item 5). Orphan item 7 also
+        // survives the NULL-retaining neq, but its NULL order_date fails the
+        // date range. Hand calculation:
+        //   2025-03 = order 1, items 1+2 (10.00 + 4.50) -> 14.50
+        //   2025-06 = order 5 refunded (kept, only cancelled drops) -> 12.00
+        //   2025-09 = order 3, item 4 -> 20.00
+        mockMvc.perform(get("/api/data/orders/order_items/aggregate")
+                        .param("group", "order_id->order_date:month")
+                        .param("metric", "sum:line_total")
+                        .param("neq.order_id->status", "cancelled")
+                        .param("gte.order_id->order_date", "2025-01-01")
+                        .param("lt.order_id->order_date", "2026-01-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groups[0]").value("ORDER_ID_order_date_month"))
+                .andExpect(jsonPath("$.metrics[0]").value("sum_line_total"))
+                .andExpect(jsonPath("$.rows.length()").value(3))
+                .andExpect(jsonPath("$.rows[0].ORDER_ID_order_date_month").value("2025-03-01"))
+                .andExpect(jsonPath("$.rows[0].sum_line_total").value(14.5))
+                .andExpect(jsonPath("$.rows[1].ORDER_ID_order_date_month").value("2025-06-01"))
+                .andExpect(jsonPath("$.rows[1].sum_line_total").value(12.0))
+                .andExpect(jsonPath("$.rows[2].ORDER_ID_order_date_month").value("2025-09-01"))
+                .andExpect(jsonPath("$.rows[2].sum_line_total").value(20.0));
+    }
+
+    @Test
+    void relatedNeqFilterKeepsOrphanRowThroughTheEndpoint() throws Exception {
+        // Review fix: item 7 has a NULL order_id, so the LEFT JOIN misses and
+        // j1.status is NULL — "not cancelled" still holds for it, and a plain
+        // `<> ?` would have silently dropped the row. Only the neq is applied,
+        // so the join miss survives into a NULL month bucket (row position
+        // depends on the dialect's NULL ordering, hence the filters).
+        mockMvc.perform(get("/api/data/orders/order_items/aggregate")
+                        .param("group", "order_id->order_date:month")
+                        .param("metric", "sum:line_total")
+                        .param("neq.order_id->status", "cancelled"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows.length()").value(5))
+                .andExpect(jsonPath(
+                        "$.rows[?(@.ORDER_ID_order_date_month == null)].sum_line_total")
+                        .value(3.0))
+                .andExpect(jsonPath(
+                        "$.rows[?(@.ORDER_ID_order_date_month == '2025-05-01')]")
+                        .isEmpty())
+                .andExpect(jsonPath(
+                        "$.rows[?(@.ORDER_ID_order_date_month == '2025-03-01')].sum_line_total")
+                        .value(14.5));
+    }
+
+    @Test
+    void sameSourceRelatedFilterWithoutAGroupedLinkColumnJoinsOnce() throws Exception {
+        // expenses.declared FK to departments: filter by the department name
+        // only. Hand calculation: office is department 2, whose only expense
+        // is item 3 (20.00); tools (items 1+2) is excluded.
+        mockMvc.perform(get("/api/data/orders/expenses/aggregate")
+                        .param("group", "department_id")
+                        .param("metric", "sum:amount")
+                        .param("eq.department_id->name", "office"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groups[0]").value("DEPARTMENT_ID"))
+                .andExpect(jsonPath("$.metrics[0]").value("sum_amount"))
+                .andExpect(jsonPath("$.rows.length()").value(1))
+                .andExpect(jsonPath("$.rows[0].DEPARTMENT_ID").value(2))
+                .andExpect(jsonPath("$.rows[0].sum_amount").value(20.0));
+    }
+
+    @Test
+    void crossSourceRelatedFilterLooksMatchingKeysUpInTheOtherDatabase() throws Exception {
+        // RF-004: customers lives in the crm database, so the filter first
+        // reads the west keys {2, 3} there, then narrows the base invoice
+        // query with an IN on customer_id. Hand calculation: invoices 3 and
+        // 4 -> count 1 each, sums 30.00 and 5.00; the east customer's rows,
+        // the missing customer 9 and the null key all drop out.
+        mockMvc.perform(get("/api/data/orders/invoices/aggregate")
+                        .param("group", "customer_id")
+                        .param("metric", "count,sum:amount")
+                        .param("eq.customer_id->region", "west")
+                        .param("sort", "customer_id"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groups[0]").value("CUSTOMER_ID"))
+                .andExpect(jsonPath("$.metrics[0]").value("count"))
+                .andExpect(jsonPath("$.metrics[1]").value("sum_amount"))
+                .andExpect(jsonPath("$.rows.length()").value(2))
+                .andExpect(jsonPath("$.rows[0].CUSTOMER_ID").value(2))
+                .andExpect(jsonPath("$.rows[0].count").value(1))
+                .andExpect(jsonPath("$.rows[0].sum_amount").value(30.0))
+                .andExpect(jsonPath("$.rows[1].CUSTOMER_ID").value(3))
+                .andExpect(jsonPath("$.rows[1].count").value(1))
+                .andExpect(jsonPath("$.rows[1].sum_amount").value(5.0));
+    }
+
+    @Test
     void crossSourceRelatedGroupMergesGroupsFromTheOtherDatabase() throws Exception {
         // RG-004 two-step read: invoices group by their own customer_id, the
         // regions come from customers in the crm database, and keys 1 and 2
@@ -377,6 +471,19 @@ class AggregateEndpointTests {
                     + "references departments(id), amount numeric(10,2))");
             statement.execute("insert into expenses values "
                     + "(1, 1, 10.00), (2, 1, 15.50), (3, 2, 20.00)");
+            // RF-003: order_items links to orders by a declared FK, so related
+            // filters run inside the grouped join.
+            statement.execute("create table orders (id bigint primary key, status varchar(20), "
+                    + "order_date date)");
+            statement.execute("insert into orders values "
+                    + "(1, 'paid', date '2025-03-10'), (2, 'cancelled', date '2025-05-01'),"
+                    + " (3, 'paid', date '2025-09-20'), (4, 'paid', date '2024-11-05'),"
+                    + " (5, 'refunded', date '2025-06-15')");
+            statement.execute("create table order_items (id bigint primary key, order_id bigint "
+                    + "references orders(id), line_total numeric(10,2))");
+            statement.execute("insert into order_items values "
+                    + "(1, 1, 10.00), (2, 1, 4.50), (3, 2, 99.00), (4, 3, 20.00),"
+                    + " (5, 4, 7.00), (6, 5, 12.00), (7, null, 3.00)");
             // RG-004: customer_id is a plain number here; the customers table
             // lives in another database, so the link is cross-source.
             statement.execute("create table invoices (id bigint primary key, "

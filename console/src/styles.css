@@ -244,6 +244,31 @@ main {
   overflow-wrap: anywhere;
 }
 
+/* RF-006: friendly generate failures — the plain-language heading leads and
+   the technical detail lines sit hidden until 'Show details' is clicked. */
+.screen-error .error-heading {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.screen-error .error-advice {
+  margin: 0.35rem 0 0;
+}
+
+.screen-error ui-button[data-action="show-details"] {
+  display: inline-block;
+  margin-top: 0.5rem;
+}
+
+.error-details {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 /* CN-007: data screen */
 .data-results {
   margin-top: 1.25rem;

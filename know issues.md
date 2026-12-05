@@ -336,6 +336,47 @@ otherwise trusted** LLM server; the demo defaults to `http://localhost:8080/v1`
    …) attached to entities and columns, which the LLM picks from instead of composing
    its own group/metric pairs — is how this will be addressed.
 
+### 17. Related filters and groups follow one link only
+
+**Impact:** A related group (`fk_column->target_column`) and a related filter
+(`operator.fk_column->target_column`) resolve exactly **one** relationship out of the
+queried entity. There is no multi-hop path: `invoices` cannot be grouped or filtered by
+anything on `operations.employees`, because reaching an employee takes two links
+(`invoices.customer_id -> sales.customers.sales_rep_id -> operations.employees`) and each
+key is allowed at most one `->` — both parsers reject a second arrow ("at most one '->' is
+allowed"). The same single-link rule applies to row-query `expand`.
+
+**Workaround:** when a direct column pair exists, assert it as a manual relationship on the
+Links screen so one hop becomes usable; otherwise compose the path as two reads — query the
+intermediate table for the ids it matches, then filter the base query on its own link column.
+
+**Status:** Open by design. Validating, joining and cross-database-merging one declared or
+confirmed link is simple and bounded; arbitrary join paths would need a query planner and a
+cost guard that a read-only API should not grow here.
+
+### 18. Group output names keep the database's spelling, so upper-case databases can render an empty chart
+
+**Impact:** On a database that reports names in upper case (Oracle, H2, or one created with
+quoted upper-case identifiers) a generated dashboard can pass validation, run its queries
+with real rows, and still show empty charts.
+
+**Cause:** The spec validator matches a widget's `x`/`y` (and `sort`) output names against the
+query **case-insensitively**, but the rows the endpoint returns carry output names built from
+the database's **discovered spelling**: a plain bucket group is `CREATED_AT_month` on H2, a
+related group is `ORDER_ID_order_date_month` (the link column keeps the entity's spelling;
+only the target column and bucket are lower-cased). Metric aliases are lower-cased, so
+`sum_amount` always matches. When the model writes the lower-case name — which is what the
+schema summary and every example show — the spec validates, but the browser's row lookup for
+that key finds nothing and the widget renders empty.
+
+**Why the demo does not show it:** the bundled sources are PostgreSQL and MySQL, which fold
+unquoted names to lower case, so discovered spelling equals what the model writes. The
+starter's H2 tests report the upper-case keys (`DEPARTMENT_ID_name`) and document the
+behaviour.
+
+**Status:** Open. The candidates are returning rows under canonical lower-case names, or
+resolving widget `x`/`y` case-insensitively in the console; neither is implemented.
+
 ## Caveats on the above
 
 The repo has no Hibernate dependency. All Hibernate findings (issue 1, and the successful

@@ -315,7 +315,7 @@ test("a failed widget query sets data-ds-status=error on that widget only", asyn
   assert.equal(errorArea(container).hidden, true, "the failure stays on the widget");
 });
 
-test("a spec that failed validation shows its errors above an empty grid", async () => {
+test("a spec that failed validation shows the friendly heading with the errors one click away", async () => {
   const fake = fakeClient(null, {
     errors: ["widget w1: unknown column 'amount'", "widget w2: unknown entity"],
   });
@@ -325,10 +325,36 @@ test("a spec that failed validation shows its errors above an empty grid", async
 
   const area = errorArea(container);
   assert.equal(area.hidden, false);
+  const heading = area.querySelector<HTMLElement>(".error-heading");
+  assert.ok(heading, "the banner leads with a plain-language heading");
   assert.equal(
-    area.textContent,
-    "widget w1: unknown column 'amount'; widget w2: unknown entity",
+    heading.textContent,
+    "Couldn't build a dashboard for that question",
   );
+  const advice = area.querySelector<HTMLElement>(".error-advice");
+  assert.ok(advice);
+  assert.equal(
+    advice.textContent,
+    "Try rephrasing it, or ask about fewer things at once.",
+  );
+
+  const details = area.querySelector<HTMLElement>(".error-details");
+  assert.ok(details);
+  assert.equal(details.hidden, true, "the technical lines stay hidden at first");
+  assert.deepEqual(
+    [...details.querySelectorAll("li")].map((item) => item.textContent),
+    ["widget w1: unknown column 'amount'", "widget w2: unknown entity"],
+    "one line per validation error",
+  );
+  const button = area.querySelector<HTMLElement>(
+    "ui-button[data-action='show-details']",
+  );
+  assert.ok(button, "a Show details button reveals them");
+  button.click();
+  assert.equal(details.hidden, false, "the click reveals the list");
+  button.click();
+  assert.equal(details.hidden, true, "and hides it again");
+
   assert.deepEqual(widgetIds(container), [], "no widgets are rendered");
   assert.equal(
     container.querySelectorAll(".dashboard-grid > *").length,
@@ -336,6 +362,149 @@ test("a spec that failed validation shows its errors above an empty grid", async
     "the grid under the banner is empty",
   );
   assert.deepEqual(fake.urls, [], "no widget query runs after a failed generate");
+});
+
+test("a validation failure without an error list still shows the friendly heading", async () => {
+  const fake = fakeClient(null, { errors: [] });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "nonsense question");
+
+  const area = errorArea(container);
+  assert.equal(area.hidden, false);
+  const heading = area.querySelector<HTMLElement>(".error-heading");
+  assert.ok(heading);
+  assert.equal(
+    heading.textContent,
+    "Couldn't build a dashboard for that question",
+  );
+  const details = area.querySelector<HTMLElement>(".error-details");
+  assert.ok(details);
+  assert.deepEqual(
+    [...details.querySelectorAll("li")].map((item) => item.textContent),
+    ["No valid dashboard could be generated for that question."],
+    "the old fallback line stands in as the detail",
+  );
+});
+
+test("a 422 from generate shows the friendly heading and hides the errors until clicked", async () => {
+  const errors = ["w1: unknown entity billing:nope", "w2: unknown column 'amount'"];
+  const fake = fakeClient(SPEC, {
+    generateError: new ApiError(422, errors.join("; "), errors),
+  });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by nonsense");
+
+  const area = errorArea(container);
+  assert.equal(area.hidden, false);
+  const heading = area.querySelector<HTMLElement>(".error-heading");
+  assert.ok(heading);
+  assert.equal(
+    heading.textContent,
+    "Couldn't build a dashboard for that question",
+  );
+  const advice = area.querySelector<HTMLElement>(".error-advice");
+  assert.ok(advice);
+  assert.equal(
+    advice.textContent,
+    "Try rephrasing it, or ask about fewer things at once.",
+  );
+
+  const details = area.querySelector<HTMLElement>(".error-details");
+  assert.ok(details);
+  assert.equal(details.hidden, true, "the errors stay one click away");
+  assert.deepEqual(
+    [...details.querySelectorAll("li")].map((item) => item.textContent),
+    errors,
+  );
+  const button = area.querySelector<HTMLElement>(
+    "ui-button[data-action='show-details']",
+  );
+  assert.ok(button);
+  assert.equal(button.getAttribute("label"), "Show details");
+  button.click();
+  assert.equal(details.hidden, false, "the button reveals the error list");
+  assert.deepEqual(widgetIds(container), [], "the grid stays empty");
+});
+
+test("a 422 whose body carried no errors list falls back to the message", async () => {
+  const fake = fakeClient(SPEC, {
+    generateError: new ApiError(422, "spec: title is required", []),
+  });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by nonsense");
+
+  const area = errorArea(container);
+  const heading = area.querySelector<HTMLElement>(".error-heading");
+  assert.ok(heading);
+  assert.equal(
+    heading.textContent,
+    "Couldn't build a dashboard for that question",
+  );
+  const details = area.querySelector<HTMLElement>(".error-details");
+  assert.ok(details);
+  assert.deepEqual(
+    [...details.querySelectorAll("li")].map((item) => item.textContent),
+    ["spec: title is required"],
+    "the joined message is shown as a single detail line",
+  );
+});
+
+test("a 502 from generate shows the model heading with the server message as detail", async () => {
+  const fake = fakeClient(SPEC, {
+    generateError: new ApiError(502, "LLM chat failed: 503 upstream unavailable"),
+  });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  const area = errorArea(container);
+  assert.equal(area.hidden, false);
+  const heading = area.querySelector<HTMLElement>(".error-heading");
+  assert.ok(heading);
+  assert.equal(heading.textContent, "The AI model didn't respond");
+  assert.equal(
+    area.querySelector(".error-advice"),
+    null,
+    "rephrasing is no advice for a dead model",
+  );
+
+  const details = area.querySelector<HTMLElement>(".error-details");
+  assert.ok(details);
+  assert.equal(details.hidden, true, "the raw server message stays behind the button");
+  assert.deepEqual(
+    [...details.querySelectorAll("li")].map((item) => item.textContent),
+    ["LLM chat failed: 503 upstream unavailable"],
+  );
+  const button = area.querySelector<HTMLElement>(
+    "ui-button[data-action='show-details']",
+  );
+  assert.ok(button);
+  button.click();
+  assert.equal(details.hidden, false);
+});
+
+test("error details are rendered as text, never as HTML", async () => {
+  const sneaky = '<img src=x onerror="alert(1)">unknown column';
+  const fake = fakeClient(SPEC, {
+    generateError: new ApiError(422, sneaky, [sneaky]),
+  });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  const details = errorArea(container).querySelector<HTMLElement>(".error-details");
+  assert.ok(details);
+  const item = details.querySelector<HTMLElement>("li");
+  assert.ok(item);
+  assert.equal(item.textContent, sneaky, "the line shows verbatim");
+  assert.equal(item.children.length, 0, "no element was built from the text");
+  assert.ok(
+    item.innerHTML.includes("&lt;img"),
+    "the markup reaches the DOM escaped",
+  );
 });
 
 test("an ApiError from generate shows its message above an empty grid", async () => {
@@ -568,7 +737,20 @@ test("a failed follow-up clears the dashboard and resets the controls", async ()
 
   await ask(container, done, "add refunds");
 
-  assert.equal(errorArea(container).textContent, "LLM chat failed");
+  const area = errorArea(container);
+  const heading = area.querySelector<HTMLElement>(".error-heading");
+  assert.ok(heading);
+  assert.equal(
+    heading.textContent,
+    "The AI model didn't respond",
+    "the failed 502 follow-up leads with the friendly heading",
+  );
+  const details = area.querySelector<HTMLElement>(".error-details");
+  assert.ok(details);
+  assert.deepEqual(
+    [...details.querySelectorAll("li")].map((item) => item.textContent),
+    ["LLM chat failed"],
+  );
   assert.deepEqual(widgetIds(container), [], "the old dashboard is cleared with the failure");
   assert.equal(generateButton(container).getAttribute("label"), "Generate");
   assert.equal(newDashboardButton(container).hidden, true);
