@@ -52,11 +52,12 @@ services:
       # Ask-a-question dashboards: the LLM server runs on the host, so the
       # container reaches it via host.docker.internal (extra_hosts below
       # makes that name resolve on Linux too). The model name must be set
-      # for servers that host several models. The API key is deliberately
-      # absent here: it passes through from the shell environment only and
-      # is never written into this file.
+      # for servers that host several models. The API key passes through
+      # from the shell environment only (empty when unset) and is never
+      # written into this file.
       DASHBOARD_LLM_URL: ${DASHBOARD_LLM_URL:-http://host.docker.internal:8080/v1}
       DASHBOARD_LLM_MODEL: ${DASHBOARD_LLM_MODEL:-}
+      DASHBOARD_LLM_API_KEY: ${DASHBOARD_LLM_API_KEY:-}
     extra_hosts:
       # Map host.docker.internal to the host gateway so Linux hosts (where
       # Docker does not provide the name natively) resolve it too.
