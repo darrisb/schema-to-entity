@@ -817,9 +817,37 @@ For “What were total sales by status last month?”, the assistant calculates 
 }
 ```
 
-The equivalent HTTP endpoint is `GET /api/data/{source}/{entity}/aggregate`, using `group=status`, `metric=sum:total`, `gte.created_at=...`, `lt.created_at=...`, `sort=-sum_total` and `limit=100`. Aggregate metrics are `count`, `count:column`, `sum:column`, `avg:column`, `min:column` and `max:column`; the implementation checks that each function is valid for the cached column type. `count` produces the alias `count`, while `count:column` produces `count_<column>` (for example, `count:status` produces `count_status`).
+The equivalent HTTP endpoint is `GET /api/data/{source}/{entity}/aggregate`, using `group=status`, `metric=sum:total`, `gte.created_at=...`, `lt.created_at=...`, `sort=-sum_total` and `limit=100`. Aggregate metrics are `count`, `count:column`, `sum:column`, `avg:column`, `min:column` and `max:column`; the implementation checks that each function is valid for the cached column type. `count` produces the alias `count`, while `count:column` produces `count_<column>` (for example, `count:status` produces `count_status`). A group may also bucket a date or timestamp column into a period — see “Date grouping” below.
 
 Normal and aggregate queries accept `eq.<column>`, `neq.<column>`, `contains.<column>`, `isnull.<column>`, `gt.<column>`, `gte.<column>`, `lt.<column>` and `lte.<column>` filters. `isnull` takes `true` or `false`; range filters are limited to number, date and timestamp columns. Normal row queries also support `fields`, `sort`, `limit`, `offset`, `total` and `expand`. See “Query parameters” above for the paging limits.
+
+### Date grouping
+
+An aggregate group can bucket a date or timestamp column into a calendar period with the syntax `group=column:bucket`. The bucket must be one of `day`, `month`, `quarter` or `year` (case-insensitive). Column names are still resolved against the cached schema and bucket names come from that fixed list, so nothing a caller types becomes SQL.
+
+- Each row carries the **first day of the period** as its bucket value (every March timestamp becomes `2026-03-01`), returned as a plain date string.
+- The bucketed group is returned under the output name `column_bucket` — `group=created_at:month` produces `created_at_month` — while the `groups` metadata lists the underlying column (`created_at`). The output name is also what `sort` accepts: `sort=created_at_month`, `sort=-created_at_month` or `sort=created_at_month.desc`.
+- A bucketed group defaults to **chronological order** (the first bucketed group ascending) instead of the usual count-descending default.
+- Buckets work only on `DATE` and `TIMESTAMP` columns. Bucketing any other column type, or naming a bucket outside `day|month|quarter|year`, is a `400`.
+- Weeks are not a bucket: week numbering differs between databases (ISO, Sunday-start, first-week-of-year rules), so a `week` bucket would not group the same rows on every supported database. Use `day` or `month`.
+
+For monthly invoice totals:
+
+```http
+GET /api/data/billing/invoices/aggregate?group=created_at:month&metric=sum:amount
+```
+
+```json
+{
+  "groups": ["created_at"],
+  "metrics": ["sum_amount"],
+  "rows": [
+    { "created_at_month": "2026-01-01", "sum_amount": 1840.00 },
+    { "created_at_month": "2026-02-01", "sum_amount": 2315.75 },
+    { "created_at_month": "2026-03-01", "sum_amount": 1975.50 }
+  ]
+}
+```
 
 ### Compact schema summary
 

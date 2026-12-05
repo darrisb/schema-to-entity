@@ -34,16 +34,41 @@ public final class AggregateParameterParser {
             throw new IllegalArgumentException("Aggregate queries do not support fields or offset");
         }
 
-        List<String> resolvedGroups = groups.stream()
-                .map(group -> resolveColumn(entity, group).name()).toList();
+        List<AggregateSpec.Group> resolvedGroups = groups.stream()
+                .map(group -> parseGroup(entity, group)).toList();
         List<AggregateSpec.Metric> metrics = new ArrayList<>(metricTokens.size());
         for (String token : metricTokens) {
             metrics.add(parseMetric(entity, token));
         }
 
         return new AggregateSpec(resolvedGroups, metrics, query.equals(), query.notEquals(),
-                query.contains(), query.nullChecks(), query.ranges(), parseSort(sortToken),
-                query.limit());
+                query.contains(), query.nullChecks(), query.ranges(),
+                parseSort(sortToken, resolvedGroups, metrics), query.limit());
+    }
+
+    /**
+     * Parses one group token: a plain column, or {@code column:bucket} where
+     * the bucket must be a {@link DateBucket} and the column a DATE or
+     * TIMESTAMP column of the entity.
+     */
+    private static AggregateSpec.Group parseGroup(EntityModel entity, String token) {
+        int colon = token.indexOf(':');
+        if (colon < 0) {
+            return new AggregateSpec.Group(resolveColumn(entity, token).name(), null);
+        }
+        String column = token.substring(0, colon);
+        String bucket = token.substring(colon + 1);
+        if (column.isBlank() || bucket.isBlank()) {
+            throw new IllegalArgumentException("Invalid group '" + token + "'");
+        }
+        DateBucket dateBucket = DateBucket.parse(bucket);
+        ColumnModel resolved = resolveColumn(entity, column);
+        if (resolved.category() != ColumnCategory.DATE
+                && resolved.category() != ColumnCategory.TIMESTAMP) {
+            throw new IllegalArgumentException("Date bucket needs a date or timestamp column; '"
+                    + resolved.name() + "' is " + resolved.category());
+        }
+        return new AggregateSpec.Group(resolved.name(), dateBucket);
     }
 
     private static AggregateSpec.Metric parseMetric(EntityModel entity, String token) {
@@ -63,7 +88,17 @@ public final class AggregateParameterParser {
         return new AggregateSpec.Metric(function, resolveColumn(entity, parts[1]).name());
     }
 
-    private static AggregateSpec.Sort parseSort(String token) {
+    /**
+     * Parses one sort token: a leading {@code -} means descending and
+     * {@code +} or no prefix means ascending; a trailing {@code .asc} or
+     * {@code .desc} (any case) states the direction the same way, so
+     * {@code created_at_month.desc} sorts by the bucket output name
+     * {@code created_at_month} descending. A token that exactly names a
+     * selected group or metric is kept whole, so a column like
+     * {@code release.desc} stays sortable by its full name.
+     */
+    private static AggregateSpec.Sort parseSort(String token, List<AggregateSpec.Group> groups,
+                                                List<AggregateSpec.Metric> metrics) {
         if (token == null) return null;
         String column = token;
         QuerySpec.Direction direction = QuerySpec.Direction.ASC;
@@ -72,11 +107,38 @@ public final class AggregateParameterParser {
             column = token.substring(1);
         } else if (token.startsWith("+")) {
             column = token.substring(1);
+        } else if (!isSelectedName(column, groups, metrics)) {
+            String lowered = column.toLowerCase(Locale.ROOT);
+            if (lowered.endsWith(".desc")) {
+                direction = QuerySpec.Direction.DESC;
+                column = column.substring(0, column.length() - ".desc".length());
+            } else if (lowered.endsWith(".asc")) {
+                column = column.substring(0, column.length() - ".asc".length());
+            }
         }
         if (column.isBlank()) {
             throw new IllegalArgumentException("Invalid aggregate sort");
         }
         return new AggregateSpec.Sort(column, direction);
+    }
+
+    /** True when the token names a selected group or metric exactly, ignoring case. */
+    private static boolean isSelectedName(String name, List<AggregateSpec.Group> groups,
+                                          List<AggregateSpec.Metric> metrics) {
+        for (AggregateSpec.Group group : groups) {
+            if (group.outputName().equalsIgnoreCase(name)) return true;
+        }
+        for (AggregateSpec.Metric metric : metrics) {
+            if (metricAlias(metric).equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
+    /** The alias AggregateBuilder gives a metric: {@code count} or {@code <function>_<column>}. */
+    private static String metricAlias(AggregateSpec.Metric metric) {
+        if (metric.column() == null) return "count";
+        return metric.function().name().toLowerCase(Locale.ROOT) + "_"
+                + metric.column().toLowerCase(Locale.ROOT);
     }
 
     private static ColumnModel resolveColumn(EntityModel entity, String requested) {

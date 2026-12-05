@@ -14,13 +14,21 @@ import java.util.Set;
  * Metric aliases are {@code count} for {@code COUNT(*)} and
  * {@code <function>_<column>} for column metrics, including
  * {@code count_<column>} for {@code COUNT(column)}.
+ * <p>
+ * A group may carry a {@link DateBucket}: it then selects the bucket
+ * expression (the first day of the period) {@code AS} its output name and
+ * repeats the expression in GROUP BY, because SQL Server cannot group by an
+ * alias. Bucketed groups default to chronological order instead of the
+ * count-descending default.
  */
 public final class AggregateBuilder {
 
+    private final DatabaseType databaseType;
     private final SelectBuilder sql;
 
     public AggregateBuilder(DatabaseType databaseType, String catalog, String schema) {
-        sql = new SelectBuilder(databaseType, catalog, schema);
+        this.databaseType = Objects.requireNonNull(databaseType, "databaseType");
+        this.sql = new SelectBuilder(databaseType, catalog, schema);
     }
 
     public AggregateBuilder(DatabaseType databaseType, String schema) {
@@ -35,14 +43,19 @@ public final class AggregateBuilder {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(spec, "spec");
 
-        List<String> groups = spec.groupBy().stream()
-                .map(column -> sql.resolveColumn(entity, column)).toList();
+        List<ResolvedGroup> groups = resolveGroups(entity, spec);
         List<ResolvedMetric> metrics = spec.metrics().stream()
                 .map(metric -> resolveMetric(entity, metric)).toList();
         ensureUniqueOutputNames(groups, metrics);
 
         List<String> selections = new ArrayList<>();
-        groups.stream().map(sql::quote).forEach(selections::add);
+        List<String> groupTerms = new ArrayList<>();
+        for (ResolvedGroup group : groups) {
+            String expression = groupExpression(group);
+            groupTerms.add(expression);
+            selections.add(group.bucket() == null ? expression
+                    : expression + " AS " + sql.quote(group.outputName()));
+        }
         metrics.stream().map(this::metricSql).forEach(selections::add);
 
         List<Object> parameters = new ArrayList<>();
@@ -51,9 +64,8 @@ public final class AggregateBuilder {
                 .append(" FROM ").append(sql.qualifiedTable(entity));
         sql.appendWhere(statement, entity, spec.equals(), spec.notEquals(), spec.contains(),
                 spec.nullChecks(), spec.ranges(), parameters);
-        if (!groups.isEmpty()) {
-            statement.append(" GROUP BY ")
-                    .append(String.join(", ", groups.stream().map(sql::quote).toList()));
+        if (!groupTerms.isEmpty()) {
+            statement.append(" GROUP BY ").append(String.join(", ", groupTerms));
         }
         appendOrderBy(statement, groups, metrics, spec.sort());
         sql.appendPaging(statement, spec.limit(), null, parameters);
@@ -68,12 +80,25 @@ public final class AggregateBuilder {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(spec, "spec");
 
-        List<String> groups = spec.groupBy().stream()
-                .map(column -> sql.resolveColumn(entity, column)).toList();
+        List<ResolvedGroup> groups = resolveGroups(entity, spec);
         List<ResolvedMetric> metrics = spec.metrics().stream()
                 .map(metric -> resolveMetric(entity, metric)).toList();
         ensureUniqueOutputNames(groups, metrics);
         return metrics.stream().map(ResolvedMetric::alias).toList();
+    }
+
+    private List<ResolvedGroup> resolveGroups(EntityModel entity, AggregateSpec spec) {
+        return spec.groupBy().stream()
+                .map(group -> new ResolvedGroup(
+                        sql.resolveColumn(entity, group.column()), group.bucket()))
+                .toList();
+    }
+
+    /** Quoted column for plain groups, bucket expression for bucketed ones. */
+    private String groupExpression(ResolvedGroup group) {
+        String quoted = sql.quote(group.column());
+        return group.bucket() == null ? quoted
+                : DateBucketSql.expression(databaseType, quoted, group.bucket());
     }
 
     private ResolvedMetric resolveMetric(EntityModel entity, AggregateSpec.Metric metric) {
@@ -104,9 +129,19 @@ public final class AggregateBuilder {
         return metric.function().name() + "(" + argument + ") AS " + sql.quote(metric.alias());
     }
 
-    private void appendOrderBy(StringBuilder statement, List<String> groups,
+    private void appendOrderBy(StringBuilder statement, List<ResolvedGroup> groups,
                                List<ResolvedMetric> metrics, AggregateSpec.Sort requested) {
         if (requested == null) {
+            // Chronological order reads better than count-descending for date
+            // buckets, so the first bucketed group wins the default sort.
+            String bucket = groups.stream()
+                    .filter(group -> group.bucket() != null)
+                    .map(ResolvedGroup::outputName)
+                    .findFirst().orElse(null);
+            if (bucket != null) {
+                appendOrderBy(statement, bucket, QuerySpec.Direction.ASC);
+                return;
+            }
             ResolvedMetric count = metrics.stream()
                     .filter(metric -> metric.alias().equalsIgnoreCase("count"))
                     .findFirst().orElse(null);
@@ -115,13 +150,15 @@ public final class AggregateBuilder {
             } else if (!metrics.isEmpty()) {
                 appendOrderBy(statement, metrics.getFirst().alias(), QuerySpec.Direction.DESC);
             } else if (!groups.isEmpty()) {
-                appendOrderBy(statement, groups.getFirst(), QuerySpec.Direction.ASC);
+                appendOrderBy(statement, groups.getFirst().outputName(), QuerySpec.Direction.ASC);
             }
             return;
         }
 
         String name = requested.column();
-        String resolved = groups.stream().filter(group -> group.equalsIgnoreCase(name)).findFirst()
+        String resolved = groups.stream()
+                .map(ResolvedGroup::outputName)
+                .filter(outputName -> outputName.equalsIgnoreCase(name)).findFirst()
                 .orElseGet(() -> metrics.stream().map(ResolvedMetric::alias)
                         .filter(alias -> alias.equalsIgnoreCase(name)).findFirst()
                         .orElseThrow(() -> new IllegalArgumentException(
@@ -135,19 +172,51 @@ public final class AggregateBuilder {
                 .append(direction == QuerySpec.Direction.DESC ? " DESC" : " ASC");
     }
 
-    private static void ensureUniqueOutputNames(List<String> groups,
+    private static void ensureUniqueOutputNames(List<ResolvedGroup> groups,
                                                 List<ResolvedMetric> metrics) {
+        Set<String> groupNames = new HashSet<>();
+        Set<String> bucketNames = new HashSet<>();
+        for (ResolvedGroup group : groups) {
+            String name = lower(group.outputName());
+            // Plain duplicate columns behaved this way before buckets existed
+            // and stay as they were, but a generated bucket output name must
+            // not collide with any other group name, whichever group comes
+            // first.
+            boolean collision = group.bucket() != null
+                    ? !groupNames.add(name)
+                    : bucketNames.contains(name);
+            if (collision) {
+                throw new IllegalArgumentException(
+                        "Duplicate group output name '" + group.outputName() + "'");
+            }
+            groupNames.add(name);
+            if (group.bucket() != null) {
+                bucketNames.add(name);
+            }
+        }
         Set<String> aliases = new HashSet<>();
         for (ResolvedMetric metric : metrics) {
-            String normalizedAlias = metric.alias().toLowerCase(Locale.ROOT);
+            String normalizedAlias = lower(metric.alias());
             if (!aliases.add(normalizedAlias)) {
                 throw new IllegalArgumentException("Duplicate metric alias '" + metric.alias() + "'");
             }
-            groups.stream().filter(group -> group.equalsIgnoreCase(metric.alias())).findFirst()
-                    .ifPresent(group -> {
+            groups.stream().filter(group -> lower(group.outputName()).equals(normalizedAlias))
+                    .findFirst().ifPresent(group -> {
                         throw new IllegalArgumentException("Metric alias '" + metric.alias()
-                                + "' conflicts with group column '" + group + "'");
+                                + "' conflicts with group column '" + group.outputName() + "'");
                     });
+        }
+    }
+
+    private static String lower(String value) {
+        return value.toLowerCase(Locale.ROOT);
+    }
+
+    private record ResolvedGroup(String column, DateBucket bucket) {
+
+        /** Name this group is returned under: the column, or {@code column_bucket}. */
+        String outputName() {
+            return bucket == null ? column : column + "_" + lower(bucket.name());
         }
     }
 

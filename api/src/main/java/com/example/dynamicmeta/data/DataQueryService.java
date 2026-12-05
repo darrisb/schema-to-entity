@@ -332,7 +332,9 @@ public final class DataQueryService {
 
         try (Connection connection = registry.get(source).getConnection()) {
             List<Map<String, Object>> rows = executeRows(connection, select, spec.limit());
-            return new AggregateResult(spec.groupBy(), metrics, rows);
+            List<String> groups = spec.groupBy().stream()
+                    .map(AggregateSpec.Group::column).toList();
+            return new AggregateResult(groups, metrics, rows);
         }
     }
 
