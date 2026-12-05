@@ -319,6 +319,10 @@ test("generateDashboard on 422 throws an ApiError listing the spec errors", asyn
       assert.ok(error instanceof ApiError);
       assert.equal(error.status, 422);
       assert.equal(error.message, "w1: unknown entity billing:nope; spec: title is required");
+      assert.deepEqual(error.errors, [
+        "w1: unknown entity billing:nope",
+        "spec: title is required",
+      ]);
       return true;
     },
   );
@@ -333,6 +337,7 @@ test("generateDashboard keeps the error-field message for other failures", async
       assert.ok(error instanceof ApiError);
       assert.equal(error.status, 502);
       assert.equal(error.message, "LLM chat failed");
+      assert.deepEqual(error.errors, [], "only the 422 shape carries the errors list");
       return true;
     },
   );
@@ -379,6 +384,7 @@ test("summarizeDashboard on 422 throws an ApiError listing the spec errors", asy
       assert.ok(error instanceof ApiError);
       assert.equal(error.status, 422);
       assert.equal(error.message, "w1: unknown entity billing:nope");
+      assert.deepEqual(error.errors, ["w1: unknown entity billing:nope"]);
       return true;
     },
   );

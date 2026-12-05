@@ -32,6 +32,12 @@
  * retires the dashboard an in-flight answer belongs to: when that answer
  * arrives it is dropped rather than redrawing the cleared screen.
  *
+ * RF-006: a generate that cannot deliver a dashboard leads with plain
+ * language in the banner — a heading and an advice line, with the technical
+ * detail (the validation errors of a 422, the server message of a 502) one
+ * click away behind a 'Show details' button. Other errors keep the old
+ * single-message banner. Every detail line is set with textContent.
+ *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
  */
@@ -75,6 +81,12 @@ function widgetErrorMessage(error: unknown): string {
     ? error.message
     : "Request failed — check that the API is reachable.";
 }
+
+/** RF-006: the plain-language banner texts for the two generate failures. */
+const VALIDATION_HEADING = "Couldn't build a dashboard for that question";
+const VALIDATION_ADVICE = "Try rephrasing it, or ask about fewer things at once.";
+const MODEL_HEADING = "The AI model didn't respond";
+const NO_SPEC_DETAIL = "No valid dashboard could be generated for that question.";
 
 /**
  * Builds the Ask screen inside container, generating through client.
@@ -206,6 +218,63 @@ export function startAsk(
   function clearError(): void {
     errorArea.textContent = "";
     errorArea.hidden = true;
+  }
+
+  /**
+   * RF-006: the plain-language banner: a heading, an optional advice line and
+   * the technical detail lines hidden behind a 'Show details' ui-button
+   * until it is clicked. Every line goes through textContent — server and
+   * LLM text is never placed with innerHTML.
+   */
+  function showFriendlyError(
+    heading: string,
+    advice: string | null,
+    details: readonly string[],
+  ): void {
+    const title = document.createElement("h3");
+    title.className = "error-heading";
+    title.textContent = heading;
+    const children: HTMLElement[] = [title];
+    if (advice !== null) {
+      const line = document.createElement("p");
+      line.className = "error-advice";
+      line.textContent = advice;
+      children.push(line);
+    }
+    if (details.length > 0) {
+      const list = document.createElement("ul");
+      list.className = "error-details";
+      for (const detail of details) {
+        const item = document.createElement("li");
+        item.textContent = detail;
+        list.appendChild(item);
+      }
+      list.hidden = true;
+      const button = document.createElement("ui-button");
+      button.setAttribute("label", "Show details");
+      button.setAttribute("variant", "ghost");
+      button.setAttribute("data-action", "show-details");
+      button.addEventListener("click", () => {
+        list.hidden = !list.hidden;
+      });
+      children.push(button, list);
+    }
+    errorArea.replaceChildren(...children);
+    errorArea.hidden = false;
+  }
+
+  /** A question no valid spec could answer: heading first, errors one click away. */
+  function showValidationFailure(errors: readonly string[]): void {
+    showFriendlyError(
+      VALIDATION_HEADING,
+      VALIDATION_ADVICE,
+      errors.length > 0 ? errors : [NO_SPEC_DETAIL],
+    );
+  }
+
+  /** The LLM call itself failed: heading first, the server message in details. */
+  function showModelFailure(message: string): void {
+    showFriendlyError(MODEL_HEADING, null, [message]);
   }
 
   function showStatus(message: string): void {
@@ -404,12 +473,9 @@ export function startAsk(
         return;
       }
       if (result.spec === null) {
-        // The LLM could not produce a spec: show the validation errors.
-        showError(
-          result.errors.length > 0
-            ? result.errors.join("; ")
-            : "No valid dashboard could be generated for that question.",
-        );
+        // The LLM could not produce a spec: friendly banner, the validation
+        // errors behind 'Show details'.
+        showValidationFailure(result.errors);
         clearDashboard();
         return;
       }
@@ -427,11 +493,23 @@ export function startAsk(
       if (generation !== dashboardGeneration) {
         return;
       }
-      showError(
-        error instanceof ApiError
-          ? error.message
-          : "Request failed — check that the API is reachable.",
-      );
+      if (error instanceof ApiError && error.status === 422) {
+        // A rejected spec: the body's errors as detail lines, one each; the
+        // joined message stands in when the body carried none.
+        showValidationFailure(
+          error.errors.length > 0 ? error.errors : [error.message],
+        );
+      } else if (error instanceof ApiError && error.status === 502) {
+        // The model was unreachable or timed out: the server message as detail.
+        showModelFailure(error.message);
+      } else {
+        // Every other failure keeps the plain single-message banner.
+        showError(
+          error instanceof ApiError
+            ? error.message
+            : "Request failed — check that the API is reachable.",
+        );
+      }
       clearDashboard();
     } finally {
       generateButton.removeAttribute("disabled");

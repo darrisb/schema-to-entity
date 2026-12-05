@@ -24,14 +24,21 @@ import type {
 /** The fetch shape the client needs: relative URL strings and a Response. */
 export type FetchImpl = (input: string, init?: RequestInit) => Promise<Response>;
 
-/** A non-2xx response; message comes from the body or falls back to the status text. */
+/**
+ * A non-2xx response; message comes from the body or falls back to the status
+ * text. A 422 from the dashboard endpoints also carries the body's validation
+ * errors as a list, so callers can show them one per line instead of only the
+ * joined message; every other failure has an empty list.
+ */
 export class ApiError extends Error {
   readonly status: number;
+  readonly errors: readonly string[];
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, errors: readonly string[] = []) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.errors = errors;
   }
 }
 
@@ -112,13 +119,20 @@ function messageFromBody(body: unknown, response: Response): string {
   return response.statusText || `HTTP ${response.status}`;
 }
 
+/** A dashboard-endpoint failure: the display message plus the error list. */
+interface DashboardError {
+  message: string;
+  errors: readonly string[];
+}
+
 /**
  * The generate and summary endpoints answer 422 with {"errors": [...]}
  * when the spec could not be used; the message lists every error so the
- * caller can show what went wrong. Other failure shapes fall back to the
- * usual body fields and status text.
+ * caller can show what went wrong, and the list itself is kept for callers
+ * that render the errors one per line. Other failure shapes fall back to the
+ * usual body fields and status text, with an empty list.
  */
-async function readDashboardErrorMessage(response: Response): Promise<string> {
+async function readDashboardError(response: Response): Promise<DashboardError> {
   let body: unknown = null;
   try {
     body = await response.json();
@@ -132,18 +146,24 @@ async function readDashboardErrorMessage(response: Response): Promise<string> {
         (entry): entry is string => typeof entry === "string" && entry.length > 0,
       );
       if (messages.length > 0) {
-        return messages.join("; ");
+        return { message: messages.join("; "), errors: messages };
       }
     }
   }
-  return messageFromBody(body, response);
+  return { message: messageFromBody(body, response), errors: [] };
+}
+
+/** The ApiError for a failed dashboard call, carrying its errors list. */
+async function dashboardApiError(response: Response): Promise<ApiError> {
+  const failure = await readDashboardError(response);
+  return new ApiError(response.status, failure.message, failure.errors);
 }
 
 /**
  * Asks for a dashboard: POST /api/dashboards/generate with the question and,
  * for a follow-up, the current spec as previous. Unlike the other calls, 422
- * carries the spec errors list, so it builds its message from that body
- * before falling back to the shared one.
+ * carries the spec errors list, so its ApiError builds the message from that
+ * body before falling back to the shared one, and also carries the errors.
  */
 async function postGenerate(
   fetchImpl: FetchImpl,
@@ -160,7 +180,7 @@ async function postGenerate(
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw new ApiError(response.status, await readDashboardErrorMessage(response));
+    throw await dashboardApiError(response);
   }
   return (await response.json()) as DashboardResult;
 }
@@ -185,7 +205,7 @@ async function postSummaries(
     return null;
   }
   if (!response.ok) {
-    throw new ApiError(response.status, await readDashboardErrorMessage(response));
+    throw await dashboardApiError(response);
   }
   return (await response.json()) as DashboardSummaries;
 }
