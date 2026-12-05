@@ -56,7 +56,8 @@ question is then sent with the current spec as `previous`, and the API returns
 the complete updated spec (unchanged widgets keep their ids), so "add refunds"
 or "make it quarterly" refine the dashboard in place. **New dashboard**
 clears the current spec and the results so the next question starts a fresh
-dashboard.
+dashboard; an answer still arriving for the dashboard just cleared is dropped
+rather than redrawn.
 
 ### Voice input
 

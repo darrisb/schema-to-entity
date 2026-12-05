@@ -475,6 +475,82 @@ test("New dashboard clears the spec so the next question starts fresh", async ()
   assert.deepEqual(fake.sentPrevious, [null, null], "no previous is sent after New dashboard");
 });
 
+test("New dashboard during a pending update drops that answer instead of redrawing", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+  await ask(container, done, "revenue by month");
+
+  const original = fake.client.generateDashboard;
+  let release: ((result: DashboardResult) => void) | undefined;
+  fake.client.generateDashboard = () =>
+    new Promise<DashboardResult>((resolve) => {
+      release = resolve;
+    });
+
+  questionInput(container).value = "add refunds";
+  generateButton(container).click();
+  assert.equal(generateButton(container).hasAttribute("disabled"), true);
+
+  newDashboardButton(container).click();
+  assert.deepEqual(widgetIds(container), [], "the click clears the screen");
+
+  release?.({ spec: SPEC, errors: [], attempts: 1 });
+  await done();
+
+  assert.deepEqual(widgetIds(container), [], "the answer of the old dashboard stays dropped");
+  assert.equal(generateButton(container).getAttribute("label"), "Generate");
+  assert.equal(newDashboardButton(container).hidden, true, "no spec became the current one");
+  assert.equal(
+    generateButton(container).hasAttribute("disabled"),
+    false,
+    "the button is usable again",
+  );
+  assert.equal(fake.urls.length, SPEC.widgets.length, "the dropped answer loads no widgets");
+
+  fake.client.generateDashboard = original;
+  await ask(container, done, "revenue by month");
+  assert.deepEqual(
+    fake.sentPrevious,
+    [null, null],
+    "the next question is new again, not a follow-up of the discarded dashboard",
+  );
+});
+
+test("New dashboard while the new spec renders leaves no dashboard to update", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+  await ask(container, done, "revenue by month");
+
+  let release: ((value: DashboardSummaries | null) => void) | undefined;
+  fake.client.summarizeDashboard = () =>
+    new Promise<DashboardSummaries | null>((resolve) => {
+      release = resolve;
+    });
+
+  questionInput(container).value = "make it quarterly";
+  generateButton(container).click();
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  assert.deepEqual(
+    widgetIds(container),
+    ["w1", "w2", "w3", "w4"],
+    "the updated spec is already on screen, still waiting for its summaries",
+  );
+
+  newDashboardButton(container).click();
+  release?.(null);
+  await done();
+
+  assert.deepEqual(widgetIds(container), [], "the discarded dashboard does not come back");
+  assert.equal(generateButton(container).getAttribute("label"), "Generate");
+  assert.equal(
+    newDashboardButton(container).hidden,
+    true,
+    "its spec is not offered as the one to update",
+  );
+});
+
 test("a failed follow-up clears the dashboard and resets the controls", async () => {
   const fake = fakeClient(SPEC, { responses: defaultResponses() });
   const { container, done } = mount(fake.client);

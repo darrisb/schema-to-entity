@@ -3,7 +3,12 @@ package com.example.dynamicmeta.dashboard;
 import java.util.Map;
 
 import com.example.dynamicmeta.SchemaToEntityProperties;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,6 +26,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/dashboards")
 public final class DashboardController {
 
+    private static final Logger log = LoggerFactory.getLogger(DashboardController.class);
+
+    /** Reads only the optional {@code previous} spec of a request body. */
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     private final DashboardGenerator generator;
     private final DashboardSummarizer summarizer;
     private final SchemaToEntityProperties properties;
@@ -34,10 +44,12 @@ public final class DashboardController {
 
     /**
      * The request body: the question to answer with a dashboard, and the
-     * optional current spec to refine. A follow-up sends {@code previous};
-     * a structurally invalid one is ignored and the question treated as new.
+     * optional current spec to refine. A follow-up sends {@code previous}; it
+     * stays a JSON tree here so a malformed one cannot reject the request, and
+     * like a structurally invalid one it is ignored and the question treated
+     * as new.
      */
-    public record GenerateRequest(String question, DashboardSpec previous) {
+    public record GenerateRequest(String question, JsonNode previous) {
     }
 
     /** The request body: the spec whose widgets should be summarized. */
@@ -55,12 +67,32 @@ public final class DashboardController {
     @PostMapping("/generate")
     public ResponseEntity<?> generate(@RequestBody GenerateRequest request) {
         DashboardGenerator.DashboardResult result =
-                generator.generate(request.question(), request.previous());
+                generator.generate(request.question(), previousSpec(request.previous()));
         if (result.spec() != null) {
             return ResponseEntity.ok(result);
         }
         return ResponseEntity.unprocessableEntity().body(Map.of(
                 "errors", result.errors(), "attempts", result.attempts()));
+    }
+
+    /**
+     * The previous spec a request carries, or null when there is none or the
+     * node is not a dashboard spec at all. A previous that cannot be read as a
+     * spec is ignored — the question is answered as a new one — exactly like
+     * the structurally invalid one the generator already drops, so a malformed
+     * spec can never reject the question itself.
+     */
+    private static DashboardSpec previousSpec(JsonNode previous) {
+        if (previous == null || !previous.isObject()) {
+            return null;
+        }
+        try {
+            return MAPPER.treeToValue(previous, DashboardSpec.class);
+        } catch (JsonProcessingException | RuntimeException e) {
+            log.info("Ignoring previous dashboard spec that is not a spec; answering as a new "
+                    + "question: {}", e.getMessage());
+            return null;
+        }
     }
 
     /**

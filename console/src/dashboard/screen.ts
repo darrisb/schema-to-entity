@@ -28,7 +28,9 @@
  * dashboard' and every question is sent with the current spec as previous,
  * so the API answers with the complete updated spec (follow-up generation);
  * the new 'New dashboard' button clears the current spec and the results,
- * making the next question start a fresh dashboard again.
+ * making the next question start a fresh dashboard again. Clearing also
+ * retires the dashboard an in-flight answer belongs to: when that answer
+ * arrives it is dropped rather than redrawing the cleared screen.
  *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
@@ -167,6 +169,13 @@ export function startAsk(
    */
   let currentSpec: DashboardSpec | null = null;
 
+  /**
+   * Counts the dashboards this screen has started over. Clearing the results
+   * while a generate is in flight raises it, so the answer of a discarded
+   * dashboard is dropped instead of repopulating the cleared screen.
+   */
+  let dashboardGeneration = 0;
+
   /** Screen work in flight (generates, widget loads); the queue drains to zero. */
   let inFlight = 0;
   /** Resolves when the in-flight queue drains; replaced whenever work starts. */
@@ -207,8 +216,12 @@ export function startAsk(
     status.setAttribute("content", "");
   }
 
-  /** Clears the results area down to an empty grid and forgets the spec. */
+  /**
+   * Clears the results area down to an empty grid and forgets the spec, raising
+   * the generation so an answer still in flight belongs to no dashboard.
+   */
   function clearDashboard(): void {
+    dashboardGeneration += 1;
     dashboard = [];
     currentSpec = null;
     updateControls();
@@ -376,6 +389,7 @@ export function startAsk(
       clearDashboard();
       return;
     }
+    const generation = dashboardGeneration;
     generateButton.setAttribute("disabled", "");
     showStatus("Building dashboard…");
     clearError();
@@ -384,6 +398,11 @@ export function startAsk(
         question,
         currentSpec,
       );
+      if (generation !== dashboardGeneration) {
+        // The dashboard this answer belongs to was cleared (New dashboard)
+        // while the request ran: drop it, the screen stays fresh.
+        return;
+      }
       if (result.spec === null) {
         // The LLM could not produce a spec: show the validation errors.
         showError(
@@ -396,10 +415,18 @@ export function startAsk(
       }
       rememberQuestion(question);
       await renderDashboard(result.spec);
+      if (generation !== dashboardGeneration) {
+        // Cleared while the widgets and summaries loaded: the cards are gone
+        // with it, so nothing of this spec becomes the dashboard to update.
+        return;
+      }
       // The rendered spec is what the next question updates as a follow-up.
       currentSpec = result.spec;
       updateControls();
     } catch (error) {
+      if (generation !== dashboardGeneration) {
+        return;
+      }
       showError(
         error instanceof ApiError
           ? error.message

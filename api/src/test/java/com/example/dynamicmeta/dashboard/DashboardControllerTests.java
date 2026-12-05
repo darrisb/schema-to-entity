@@ -256,6 +256,33 @@ class DashboardControllerTests {
         assertThat(client.sent.get(0).get(0).content()).doesNotContain("This is a follow-up");
     }
 
+    @Test
+    void previousSpecThatCannotBeBoundIsIgnoredNotRejected() throws Exception {
+        FakeClient client = new FakeClient(List.of(VALID_SPEC));
+        mvc(client)
+                .perform(post("/api/dashboards/generate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"question":"add refunds","previous":{"title":"Expenses",\
+                                "widgets":[null]}}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.spec.title").value("Revenue overview"));
+        assertThat(client.sent.get(0).get(0).content()).doesNotContain("This is a follow-up");
+    }
+
+    @Test
+    void previousSpecThatIsNotAnObjectIsIgnoredNotRejected() throws Exception {
+        FakeClient client = new FakeClient(List.of(VALID_SPEC));
+        mvc(client)
+                .perform(post("/api/dashboards/generate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"question":"add refunds","previous":"revenue by month"}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.spec.title").value("Revenue overview"));
+        assertThat(client.sent.get(0).get(0).content()).doesNotContain("This is a follow-up");
+    }
+
     private MockMvc mvc(LlmChatClient client) {
         DataQueryService dataQueryService = new DataQueryService(registry, cache,
                 new QueryParameterParser(properties), properties);
