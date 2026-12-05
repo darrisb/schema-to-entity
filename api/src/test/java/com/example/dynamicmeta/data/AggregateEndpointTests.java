@@ -152,6 +152,64 @@ class AggregateEndpointTests {
                 .andExpect(jsonPath("$.rows[0].sum_total").value(135.0));
     }
 
+    @Test
+    void monthBucketGroupsRowsIntoIsoMonthsInTimeOrder() throws Exception {
+        mockMvc.perform(get("/api/data/orders/payments/aggregate")
+                        .param("group", "paid_on:month")
+                        .param("metric", "count,sum:amount")
+                        .param("gte.paid_on", "2026-01-01")
+                        .param("lt.paid_on", "2026-04-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metrics[0]").value("count"))
+                .andExpect(jsonPath("$.metrics[1]").value("sum_amount"))
+                .andExpect(jsonPath("$.rows.length()").value(3))
+                .andExpect(jsonPath("$.rows[0].PAID_ON_month").value("2026-01-01"))
+                .andExpect(jsonPath("$.rows[0].count").value(2))
+                .andExpect(jsonPath("$.rows[0].sum_amount").value(15.5))
+                .andExpect(jsonPath("$.rows[1].PAID_ON_month").value("2026-02-01"))
+                .andExpect(jsonPath("$.rows[1].count").value(1))
+                .andExpect(jsonPath("$.rows[1].sum_amount").value(20.0))
+                .andExpect(jsonPath("$.rows[2].PAID_ON_month").value("2026-03-01"))
+                .andExpect(jsonPath("$.rows[2].count").value(1))
+                .andExpect(jsonPath("$.rows[2].sum_amount").value(7.25));
+    }
+
+    @Test
+    void yearBucketGroupsRowsAcrossYears() throws Exception {
+        mockMvc.perform(get("/api/data/orders/payments/aggregate")
+                        .param("group", "paid_on:year")
+                        .param("metric", "count,sum:amount"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows.length()").value(2))
+                .andExpect(jsonPath("$.rows[0].PAID_ON_year").value("2025-01-01"))
+                .andExpect(jsonPath("$.rows[0].count").value(2))
+                .andExpect(jsonPath("$.rows[0].sum_amount").value(150.0))
+                .andExpect(jsonPath("$.rows[1].PAID_ON_year").value("2026-01-01"))
+                .andExpect(jsonPath("$.rows[1].count").value(4))
+                .andExpect(jsonPath("$.rows[1].sum_amount").value(42.75));
+    }
+
+    @Test
+    void monthBucketCombinesWithPlainStatusGroup() throws Exception {
+        mockMvc.perform(get("/api/data/orders/payments/aggregate")
+                        .param("group", "status,paid_on:month")
+                        .param("metric", "count,sum:amount")
+                        .param("gte.paid_on", "2026-01-01")
+                        .param("lt.paid_on", "2026-04-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows.length()").value(3))
+                .andExpect(jsonPath("$.rows[0].STATUS").value("open"))
+                .andExpect(jsonPath("$.rows[0].PAID_ON_month").value("2026-01-01"))
+                .andExpect(jsonPath("$.rows[0].count").value(2))
+                .andExpect(jsonPath("$.rows[0].sum_amount").value(15.5))
+                .andExpect(jsonPath("$.rows[1].STATUS").value("closed"))
+                .andExpect(jsonPath("$.rows[1].PAID_ON_month").value("2026-02-01"))
+                .andExpect(jsonPath("$.rows[1].count").value(1))
+                .andExpect(jsonPath("$.rows[2].STATUS").value("refunded"))
+                .andExpect(jsonPath("$.rows[2].PAID_ON_month").value("2026-03-01"))
+                .andExpect(jsonPath("$.rows[2].sum_amount").value(7.25));
+    }
+
     private static void seed() throws Exception {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL(URL);
@@ -166,6 +224,15 @@ class AggregateEndpointTests {
                     + "(2, 'open', 'east', 20.50, 'b'),"
                     + "(3, 'closed', 'east', 5.50, 'c'),"
                     + "(4, 'open', 'west', 99.00, 'd')");
+            statement.execute("create table payments (id bigint primary key, paid_on date, "
+                    + "amount numeric(10,2), status varchar(20))");
+            statement.execute("insert into payments values "
+                    + "(1, date '2025-06-01', 50.00, 'closed'),"
+                    + "(2, date '2025-11-15', 100.00, 'closed'),"
+                    + "(3, date '2026-01-05', 10.00, 'open'),"
+                    + "(4, date '2026-01-22', 5.50, 'open'),"
+                    + "(5, date '2026-02-10', 20.00, 'closed'),"
+                    + "(6, date '2026-03-03', 7.25, 'refunded')");
         }
     }
 }

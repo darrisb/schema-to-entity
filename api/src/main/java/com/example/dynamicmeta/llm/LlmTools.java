@@ -111,6 +111,15 @@ public final class LlmTools {
         }
     }
 
+    /**
+     * Runs one read-only grouped aggregate query.
+     * <p>
+     * {@code group} items may be a cached-schema {@code column} or
+     * {@code column:day|month|quarter|year} for date and timestamp columns;
+     * a bucketed group returns the first day of the period in a result column
+     * named {@code column_bucket} (for example {@code created_at_month}).
+     * Bucketed groups sort chronologically unless the caller sorts otherwise.
+     */
     public Map<String, Object> aggregate(String entityId, List<String> group,
                                          List<String> metrics, Map<String, ?> filters,
                                          List<String> sort, Integer limit) {
