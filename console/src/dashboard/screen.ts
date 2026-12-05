@@ -12,6 +12,13 @@
  * (data-ds-status=error, data-ds-error), exactly like the data screen's
  * table; only generation failures use the screen banner above the grid.
  *
+ * SM-004: once the widgets have their data, the screen asks
+ * summarizeDashboard once for the whole dashboard — marking every card
+ * 'Writing summaries…' while that call runs — and shows each widget's
+ * checked summary under it (showSummary in render.ts). A 404 (summaries off,
+ * which the client resolves to null) leaves no trace; a failed call is a
+ * small muted note per card and never hides a chart.
+ *
  * The last five successful questions are remembered in memory only (no
  * storage) and offered back as quick-pick buttons under the input; clicking
  * one refills the input and generates again. The microphone button comes
@@ -25,9 +32,16 @@ import { ApiError, type ApiClient } from "../api/client.js";
 import type {
   DashboardResult,
   DashboardSpec,
+  DashboardSummaries,
   DashboardWidget,
 } from "../api/types.js";
-import { createWidgetCard } from "./render.js";
+import {
+  clearSummary,
+  createWidgetCard,
+  showSummary,
+  showSummaryFailure,
+  showSummaryPending,
+} from "./render.js";
 import {
   widgetRows,
   widgetUrl,
@@ -258,10 +272,57 @@ export function startAsk(
       widget,
       card: createWidgetCard(widget),
     }));
-    results.replaceChildren(title, gridElement(dashboard.map((entry) => entry.card)));
+    const entries = dashboard;
+    results.replaceChildren(title, gridElement(entries.map((entry) => entry.card)));
     await Promise.all(
-      dashboard.map((entry) => loadWidget(entry.widget, entry.card)),
+      entries.map((entry) => loadWidget(entry.widget, entry.card)),
     );
+    await loadSummaries(spec, entries);
+  }
+
+  /**
+   * One summary pass over the rendered dashboard: mark every card pending,
+   * ask the API once, then fill each card. A null answer means summaries are
+   * off server-side — the pending notes simply disappear. A failed call is a
+   * muted note per card; the widget queries and their charts are untouched.
+   */
+  async function loadSummaries(
+    spec: DashboardSpec,
+    entries: { widget: DashboardWidget; card: HTMLElement }[],
+  ): Promise<void> {
+    if (entries.length === 0) {
+      return;
+    }
+    for (const entry of entries) {
+      showSummaryPending(entry.card);
+    }
+    let summaries: DashboardSummaries | null;
+    try {
+      summaries = await client.summarizeDashboard(spec);
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? `Summary unavailable: ${error.message}`
+          : "Summary unavailable — check that the API is reachable.";
+      for (const entry of entries) {
+        showSummaryFailure(entry.card, message);
+      }
+      return;
+    }
+    if (summaries === null) {
+      for (const entry of entries) {
+        clearSummary(entry.card);
+      }
+      return;
+    }
+    for (const entry of entries) {
+      const summary = summaries.summaries[entry.widget.id];
+      if (summary === undefined) {
+        clearSummary(entry.card);
+      } else {
+        showSummary(entry.card, summary);
+      }
+    }
   }
 
   /** One generate run: status and disabled button, then the outcome. */

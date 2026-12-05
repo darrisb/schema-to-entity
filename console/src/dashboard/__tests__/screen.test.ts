@@ -6,6 +6,7 @@ import type {
   AggregateResult,
   DashboardResult,
   DashboardSpec,
+  DashboardSummaries,
   DashboardWidget,
   DataPage,
 } from "../../api/types.js";
@@ -106,8 +107,9 @@ const PAGE: DataPage = {
  * A fake ApiClient: generateDashboard records the questions and either
  * returns the spec (or {spec: null, errors}) or throws generateError; getJson
  * records the URLs and answers through responses (default: an aggregate
- * result for every URL). All other methods throw — this screen must not
- * touch them.
+ * result for every URL). summarizeDashboard records the specs and answers
+ * through summaries (default: null, i.e. summaries are off). All other
+ * methods throw — this screen must not touch them.
  */
 function fakeClient(
   spec: DashboardSpec | null,
@@ -115,10 +117,18 @@ function fakeClient(
     errors?: string[];
     generateError?: unknown;
     responses?: (url: string) => Promise<unknown>;
+    summaries?: DashboardSummaries | null;
+    summaryError?: unknown;
   } = {},
-): { client: ApiClient; generated: string[]; urls: string[] } {
+): {
+  client: ApiClient;
+  generated: string[];
+  urls: string[];
+  summarySpecs: DashboardSpec[];
+} {
   const generated: string[] = [];
   const urls: string[] = [];
+  const summarySpecs: DashboardSpec[] = [];
   const fail = async (): Promise<never> => {
     throw new Error("method not expected by this screen");
   };
@@ -144,6 +154,13 @@ function fakeClient(
       }
       return { spec, errors: [], attempts: 1 };
     },
+    summarizeDashboard: async (asked): Promise<DashboardSummaries | null> => {
+      summarySpecs.push(asked);
+      if (options.summaryError !== undefined) {
+        throw options.summaryError;
+      }
+      return options.summaries ?? null;
+    },
     queryAggregate: fail,
     getJson: async <T>(url: string): Promise<T> => {
       urls.push(url);
@@ -153,7 +170,7 @@ function fakeClient(
       return (await options.responses(url)) as T;
     },
   };
-  return { client, generated, urls };
+  return { client, generated, urls, summarySpecs };
 }
 
 /** Answers an aggregate result for aggregate URLs and a data page for tables. */
@@ -400,4 +417,171 @@ test("successful questions become quick picks, newest first, capped at five", as
   await done();
   assert.deepEqual(fake.generated, ["q4"]);
   assert.equal(questionInput(container).value, "q4");
+});
+
+/** The ui-card of one spec widget id. */
+function cardFor(container: HTMLElement, id: string): HTMLElement {
+  const card = container.querySelector<HTMLElement>(`ui-card[data-widget-card='${id}']`);
+  assert.ok(card, `the card of widget ${id} is on screen`);
+  return card;
+}
+
+test("summary text renders under its widget, with a Facts button toggling the facts", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: defaultResponses(),
+    summaries: {
+      summaries: {
+        w1: {
+          text: "Invoice count reached 7.",
+          facts: [{ name: "value", label: null, value: 7 }],
+        },
+        w2: {
+          text: "Revenue peaked in March 2026.",
+          facts: [
+            { name: "sum_amount_highest", label: "Mar 2026", value: 2104331.2 },
+            { name: "sum_amount_total", label: null, value: 8420000 },
+          ],
+        },
+      },
+    },
+  });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  assert.equal(fake.summarySpecs.length, 1, "the screen asks for summaries once");
+  assert.equal(fake.summarySpecs[0], SPEC, "the current spec is what gets summarized");
+
+  const area = cardFor(container, "w2").querySelector<HTMLElement>("[data-summary]");
+  assert.ok(area, "the summary area is on the card");
+  assert.equal(area.hidden, false);
+  const text = area.querySelector<HTMLElement>("ui-text.widget-summary-text");
+  assert.ok(text, "the summary paragraph sits under the widget");
+  assert.equal(text.getAttribute("content"), "Revenue peaked in March 2026.");
+
+  const list = area.querySelector<HTMLElement>(".widget-facts");
+  assert.ok(list, "the facts list is on the card");
+  assert.equal(list.hidden, true, "the list starts hidden behind the button");
+  assert.deepEqual(
+    [...list.querySelectorAll("li")].map((item) => item.textContent),
+    ["Highest: Mar 2026 — 2,104,331.2", "Total: 8,420,000"],
+    "each fact is one readable line",
+  );
+
+  const button = area.querySelector<HTMLElement>("ui-button[data-action='show-facts']");
+  assert.ok(button, "a Facts button toggles the list");
+  button.click();
+  assert.equal(list.hidden, false, "Facts shows the list");
+  button.click();
+  assert.equal(list.hidden, true, "Facts hides it again");
+
+  const w1Text = cardFor(container, "w1").querySelector("ui-text.widget-summary-text");
+  assert.ok(w1Text, "every widget gets its own summary");
+  assert.equal(w1Text.getAttribute("content"), "Invoice count reached 7.");
+});
+
+test("a dropped summary text falls back to the facts list", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: defaultResponses(),
+    summaries: {
+      summaries: {
+        w1: { text: null, facts: [{ name: "value", label: null, value: 7 }] },
+      },
+    },
+  });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  const area = cardFor(container, "w1").querySelector<HTMLElement>("[data-summary]");
+  assert.ok(area);
+  assert.equal(area.hidden, false);
+  assert.equal(
+    area.querySelector("ui-text.widget-summary-text"),
+    null,
+    "there is no text to show",
+  );
+  assert.equal(
+    area.querySelector("ui-button[data-action='show-facts']"),
+    null,
+    "a visible list needs no toggle button",
+  );
+  const list = area.querySelector<HTMLElement>(".widget-facts");
+  assert.ok(list);
+  assert.equal(list.hidden, false, "the facts stand in for the text directly");
+  assert.deepEqual(
+    [...list.querySelectorAll("li")].map((item) => item.textContent),
+    ["Value: 7"],
+  );
+
+  const other = cardFor(container, "w2").querySelector<HTMLElement>("[data-summary]");
+  assert.ok(other);
+  assert.equal(other.hidden, true, "a widget with no summary entry shows nothing");
+});
+
+test("summaries off (null) leaves the widgets with no summary and no error", async () => {
+  // The client resolves a 404 to null; that is the default of this fake.
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  assert.equal(fake.summarySpecs.length, 1, "the screen still asks once");
+  assert.equal(errorArea(container).hidden, true, "summaries being off is not an error");
+  const areas = container.querySelectorAll<HTMLElement>("[data-summary]");
+  assert.equal(areas.length, SPEC.widgets.length);
+  for (const area of areas) {
+    assert.equal(area.hidden, true, "no summary block stays visible");
+    assert.equal(area.childElementCount, 0, "the pending note is cleared");
+  }
+  const kpi = container.querySelector<HTMLElement>("ui-kpi[data-widget='w1']");
+  assert.equal(kpi?.getAttribute("data-ds-status"), "ready", "the widgets keep their data");
+});
+
+test("a summary failure notes every widget and never hides its chart", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: defaultResponses(),
+    summaryError: new ApiError(502, "Widget query failed"),
+  });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  assert.equal(errorArea(container).hidden, true, "the note stays off the screen banner");
+  const notes = container.querySelectorAll<HTMLElement>("ui-text.widget-summary-failure");
+  assert.equal(notes.length, SPEC.widgets.length, "one muted note per widget");
+  assert.equal(notes[0].getAttribute("content"), "Summary unavailable: Widget query failed");
+
+  const chart = container.querySelector<HTMLElement>("ui-bar-chart[data-widget='w2']");
+  assert.ok(chart);
+  assert.equal(chart.getAttribute("data-ds-status"), "ready", "the chart keeps its data");
+});
+
+test("cards show Writing summaries… while the summary call is in flight", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  let release: ((value: DashboardSummaries | null) => void) | undefined;
+  fake.client.summarizeDashboard = () =>
+    new Promise<DashboardSummaries | null>((resolve) => {
+      release = resolve;
+    });
+  const { container, done } = mount(fake.client);
+
+  questionInput(container).value = "revenue by month";
+  generateButton(container).click();
+  // Let the generate and widget-load chains drain; the summary call is held.
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+  const pending = container.querySelectorAll<HTMLElement>("ui-text.widget-summary-pending");
+  assert.equal(pending.length, SPEC.widgets.length, "every card waits with a note");
+  assert.equal(pending[0].getAttribute("content"), "Writing summaries…");
+
+  release?.(null);
+  await done();
+  assert.equal(
+    container.querySelectorAll("ui-text.widget-summary-pending").length,
+    0,
+    "the notes are cleared once the call returns",
+  );
 });

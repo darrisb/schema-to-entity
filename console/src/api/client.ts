@@ -11,6 +11,8 @@
 
 import type {
   AggregateResult,
+  DashboardSpec,
+  DashboardSummaries,
   DataPage,
   DriftReport,
   DashboardResult,
@@ -66,6 +68,8 @@ export interface ApiClient {
   confirmRename(source: string, from: string, to: string): Promise<void>;
   /** Asks the LLM-backed endpoint for a validated dashboard spec. */
   generateDashboard(question: string): Promise<DashboardResult>;
+  /** Checked summaries for a spec; null when summaries are off (HTTP 404). */
+  summarizeDashboard(spec: DashboardSpec): Promise<DashboardSummaries | null>;
   /** Runs one aggregate widget query by its full URL. */
   queryAggregate(url: string): Promise<AggregateResult>;
   /** Plain GET of any API URL, with the parsed JSON out. */
@@ -108,12 +112,12 @@ function messageFromBody(body: unknown, response: Response): string {
 }
 
 /**
- * The generate endpoint answers 422 with {"errors": [...], "attempts": n}
- * when the LLM could not produce a valid spec; the message lists every
- * error so the caller can show what went wrong. Other failure shapes fall
- * back to the usual body fields and status text.
+ * The generate and summary endpoints answer 422 with {"errors": [...]}
+ * when the spec could not be used; the message lists every error so the
+ * caller can show what went wrong. Other failure shapes fall back to the
+ * usual body fields and status text.
  */
-async function readGenerateErrorMessage(response: Response): Promise<string> {
+async function readDashboardErrorMessage(response: Response): Promise<string> {
   let body: unknown = null;
   try {
     body = await response.json();
@@ -149,9 +153,34 @@ async function postGenerate(
     body: JSON.stringify({ question }),
   });
   if (!response.ok) {
-    throw new ApiError(response.status, await readGenerateErrorMessage(response));
+    throw new ApiError(response.status, await readDashboardErrorMessage(response));
   }
   return (await response.json()) as DashboardResult;
+}
+
+/**
+ * Asks for summaries: POST /api/dashboards/summary with the spec. A 404 means
+ * the feature is switched off server-side (dashboard-summaries-enabled is
+ * false), which is a normal state, not a failure: the promise resolves to
+ * null so callers can simply skip showing summaries. Any other non-2xx keeps
+ * the usual ApiError behaviour, with the 422 errors list read from the body.
+ */
+async function postSummaries(
+  fetchImpl: FetchImpl,
+  spec: DashboardSpec,
+): Promise<DashboardSummaries | null> {
+  const response = await fetchImpl("/api/dashboards/summary", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ spec }),
+  });
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, await readDashboardErrorMessage(response));
+  }
+  return (await response.json()) as DashboardSummaries;
 }
 
 /** One request: JSON in when a body is given, parsed JSON or undefined out. */
@@ -260,6 +289,10 @@ export function createClient(fetchImpl: FetchImpl = fetch): ApiClient {
 
     generateDashboard(question) {
       return postGenerate(fetchImpl, question);
+    },
+
+    summarizeDashboard(spec) {
+      return postSummaries(fetchImpl, spec);
     },
 
     queryAggregate(url) {

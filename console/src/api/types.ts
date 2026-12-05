@@ -171,6 +171,35 @@ export interface DashboardResult {
 }
 
 /**
+ * One checked number a summary may mention (WidgetFacts.Fact): a machine
+ * name like "sum_amount_highest", an optional point label ("Mar 2026") and
+ * the number itself, read from the widget's own query result.
+ */
+export interface WidgetFact {
+  name: string;
+  label: string | null;
+  value: number;
+}
+
+/**
+ * One widget's summary outcome (DashboardSummarizer.WidgetSummary): the LLM
+ * text, null when the summary was dropped or the model omitted it, and the
+ * facts it was written from — those are always the real query numbers.
+ */
+export interface WidgetSummary {
+  text: string | null;
+  facts: WidgetFact[];
+}
+
+/**
+ * The POST /api/dashboards/summary body (DashboardSummarizer.SummaryResponse):
+ * one entry per widget id, in spec order.
+ */
+export interface DashboardSummaries {
+  summaries: Record<string, WidgetSummary>;
+}
+
+/**
  * Aggregate column metadata and rows (DataQueryService.AggregateResult):
  * the output names of the groups and metrics, then one row object per
  * bucket keyed by those names.
