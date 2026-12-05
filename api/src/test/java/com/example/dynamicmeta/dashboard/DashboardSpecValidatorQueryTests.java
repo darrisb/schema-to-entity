@@ -174,6 +174,30 @@ class DashboardSpecValidatorQueryTests {
     }
 
     @Test
+    void unknownAggregateSortIsRejectedExactlyLikeTheDataApiRejectsIt() {
+        DashboardValidationResult result = validator.validate(new DashboardSpec("Revenue",
+                List.of(new DashboardWidget("w1", DashboardWidget.TYPE_BAR_CHART, "By status",
+                        "orders:sales", List.of("status"), List.of("count"), Map.of(),
+                        List.of(), "-bogus", null, "status", List.of("count"), null))));
+
+        assertThat(result.errors()).singleElement().satisfies(message -> {
+            assertThat(message).startsWith("w1: ");
+            assertThat(message).contains("Unknown aggregate sort column 'bogus'");
+        });
+    }
+
+    @Test
+    void validAggregateSortPasses() {
+        DashboardValidationResult result = validator.validate(new DashboardSpec("Revenue",
+                List.of(new DashboardWidget("w1", DashboardWidget.TYPE_BAR_CHART, "By status",
+                        "orders:sales", List.of("status"), List.of("count"), Map.of(),
+                        List.of(), "-count", null, "status", List.of("count"), null))));
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
     void hiddenColumnIsRejectedExactlyLikeTheDataApiRejectsIt() {
         DashboardValidationResult result = validator.validate(new DashboardSpec("Revenue",
                 List.of(table("orders:sales", List.of("id", "secret")))));

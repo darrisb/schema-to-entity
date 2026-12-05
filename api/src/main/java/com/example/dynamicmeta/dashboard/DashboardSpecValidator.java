@@ -175,8 +175,10 @@ public final class DashboardSpecValidator {
 
     /**
      * The metric output names the aggregate endpoint would return, resolved
-     * by the real {@link AggregateBuilder} so a metric on a column of the
-     * wrong category is rejected exactly as the data API rejects it.
+     * by the real {@link AggregateBuilder}. The statement is built first —
+     * the same pure path {@link com.example.dynamicmeta.data.DataQueryService}
+     * runs for the aggregate endpoint — so groups, metrics and the sort name
+     * are validated exactly as the data API validates them.
      */
     private static List<String> metricNames(ResolvedEntity resolved, AggregateSpec spec) {
         DatabaseType databaseType = DatabaseType.fromId(resolved.schema().databaseType());
@@ -184,8 +186,10 @@ public final class DashboardSpecValidator {
             throw new IllegalArgumentException(
                     "Unsupported database type: " + resolved.schema().databaseType());
         }
-        return new AggregateBuilder(databaseType, resolved.schema().catalog(),
-                resolved.schema().schema()).metricAliases(resolved.entity(), spec);
+        AggregateBuilder builder = new AggregateBuilder(databaseType,
+                resolved.schema().catalog(), resolved.schema().schema());
+        builder.aggregate(resolved.entity(), spec);
+        return builder.metricAliases(resolved.entity(), spec);
     }
 
     /**
