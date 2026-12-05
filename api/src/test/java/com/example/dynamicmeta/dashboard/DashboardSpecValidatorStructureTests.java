@@ -436,4 +436,51 @@ class DashboardSpecValidatorStructureTests {
         assertThat(result.errors()).singleElement().asString()
                 .startsWith("w1: filter 'limit' must be operator.column");
     }
+
+    /** Same widget with the given filters. */
+    private static DashboardWidget filtered(DashboardWidget base, Map<String, String> filters) {
+        return new DashboardWidget(base.id(), base.type(), base.title(),
+                base.entity(), base.groupBy(), base.metrics(), filters, base.fields(),
+                base.sort(), base.limit(), base.x(), base.y(), base.format());
+    }
+
+    @Test
+    void relatedFilterKeysPassStructureForAggregateWidgets() {
+        // operator.fk_column->target_column is a valid filter key shape on
+        // kpis and charts; the query stage checks the link and the value.
+        for (DashboardWidget base : List.of(kpi("w1", "Total"), barChart("w2", "By status"),
+                lineChart("w3", "By month"))) {
+            DashboardWidget widget = filtered(base, Map.of(
+                    "neq.order_id->status", "cancelled",
+                    "gte.order_id->order_date", "2025-01-01"));
+
+            assertThat(DashboardSpecValidator.validateStructure(
+                    new DashboardSpec("Overview", List.of(widget))).isValid()).isTrue();
+        }
+    }
+
+    @Test
+    void relatedFilterOnATableWidgetIsReported() {
+        DashboardWidget widget = filtered(table("w1", "Invoices"),
+                Map.of("neq.order_id->status", "cancelled"));
+
+        DashboardValidationResult result = DashboardSpecValidator.validateStructure(
+                new DashboardSpec("Overview", List.of(widget)));
+
+        assertThat(result.errors()).containsExactly(
+                "w1: related filters work on charts and KPIs, not tables");
+    }
+
+    @Test
+    void relatedFilterKeyWithTwoArrowsIsReported() {
+        DashboardWidget widget = filtered(kpi("w1", "Total"),
+                Map.of("eq.order_id->status->extra", "cancelled"));
+
+        DashboardValidationResult result = DashboardSpecValidator.validateStructure(
+                new DashboardSpec("Overview", List.of(widget)));
+
+        assertThat(result.errors()).singleElement().asString()
+                .startsWith("w1: filter 'eq.order_id->status->extra'"
+                        + " must be operator.column or operator.fk_column->target_column");
+    }
 }

@@ -379,6 +379,130 @@ class DashboardSpecValidatorQueryTests {
                 "w1: grouping by a related table needs graph-enabled: true");
     }
 
+    /** Same widget with the given filters. */
+    private static DashboardWidget filtered(DashboardWidget base, Map<String, String> filters) {
+        return new DashboardWidget(base.id(), base.type(), base.title(), base.entity(),
+                base.groupBy(), base.metrics(), filters, base.fields(), base.sort(),
+                base.limit(), base.x(), base.y(), base.format());
+    }
+
+    @Test
+    void relatedGroupAndRelatedFiltersOnOneLinkAreAccepted() {
+        // The order_items case: grouped by the order's month, filtered by the
+        // order's status and date window, all through the same declared link.
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(
+                new DashboardWidget("w1", DashboardWidget.TYPE_LINE_CHART, "By month",
+                        "orders:expenses", List.of("department_id->opened_on:month"),
+                        List.of("sum:amount"),
+                        Map.of("neq.department_id->name", "tools",
+                                "gte.department_id->opened_on", "2025-01-01",
+                                "lt.department_id->opened_on", "2026-01-01"),
+                        List.of(), null, 24,
+                        "department_id_opened_on_month", List.of("sum_amount"), null)));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
+    void relatedFilterThroughADeclaredForeignKeyIsAcceptedOnAKpi() {
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(filtered(
+                kpi("orders:expenses", "sum:amount", "sum_amount"),
+                Map.of("neq.department_id->name", "tools"))));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
+    void relatedFilterOverAConfirmedCrossSourceLinkIsAccepted() {
+        overlay.decide(CUSTOMER_LINK, "confirmed");
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(filtered(
+                kpi("orders:expenses", "sum:amount", "sum_amount"),
+                Map.of("eq.customer_id->name", "Acme"))));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
+    void relatedFilterOverAProposedLinkIsRejectedWithTheResolverMessage() {
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(filtered(
+                kpi("orders:expenses", "sum:amount", "sum_amount"),
+                Map.of("eq.customer_id->name", "Acme"))));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.errors()).singleElement().satisfies(message -> {
+            assertThat(message).startsWith("w1: ");
+            assertThat(message).containsIgnoringCase("has no declared or confirmed"
+                    + " relationship; confirm one on the Relationships screen first");
+        });
+    }
+
+    @Test
+    void unknownRelatedColumnInAFilterIsRejectedWithTheResolverMessage() {
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(filtered(
+                kpi("orders:expenses", "sum:amount", "sum_amount"),
+                Map.of("eq.department_id->label", "tools"))));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.errors()).singleElement().satisfies(message -> {
+            assertThat(message).startsWith("w1: ");
+            assertThat(message).containsIgnoringCase("has no column 'label'");
+        });
+    }
+
+    @Test
+    void badRelatedFilterValueIsRejectedWithTheConversionMessage() {
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(filtered(
+                kpi("orders:expenses", "sum:amount", "sum_amount"),
+                Map.of("gte.department_id->name", "5"))));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.errors()).singleElement().satisfies(message -> {
+            assertThat(message).startsWith("w1: ");
+            assertThat(message).containsIgnoringCase("range filter is only supported");
+        });
+    }
+
+    @Test
+    void relatedFilterWithoutAResolverIsRejectedLikeTheEndpointDoes() {
+        DashboardSpecValidator withoutResolver =
+                new DashboardSpecValidator(cache, queryParameterParser);
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(filtered(
+                kpi("orders:expenses", "sum:amount", "sum_amount"),
+                Map.of("neq.department_id->name", "tools"))));
+
+        DashboardValidationResult result = withoutResolver.validate(spec);
+
+        assertThat(result.errors()).containsExactly(
+                "w1: filtering by a related table needs graph-enabled: true");
+    }
+
+    @Test
+    void relatedFilterOnATableWidgetIsRejected() {
+        // Tables run plain row queries, which never join a linked table.
+        DashboardWidget widget = new DashboardWidget("w1", DashboardWidget.TYPE_TABLE,
+                "Expenses", "orders:expenses", List.of(), List.of(),
+                Map.of("neq.department_id->name", "tools"), List.of("id", "amount"),
+                null, null, null, List.of(), null);
+
+        DashboardValidationResult result = validator.validate(
+                new DashboardSpec("Spend", List.of(widget)));
+
+        assertThat(result.errors()).containsExactly(
+                "w1: related filters work on charts and KPIs, not tables");
+    }
+
     private static void seed() throws Exception {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL(URL);

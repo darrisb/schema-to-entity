@@ -58,6 +58,12 @@ public final class DashboardPrompt {
             fk_column->target_column in groupBy (example: department_id->name); \
             the output name is fk_column_target_column. Use it to show names \
             instead of ids.
+            Filters may also use a linked table: \
+            operator.fk_column->target_column (examples: \
+            neq.order_id->status: cancelled, gte.order_id->order_date: \
+            2025-01-01). Use this when the column you need to filter on is in \
+            a linked table, for example to exclude cancelled orders or to \
+            limit by the order date when summing order_items.
             Money amounts often live on a child table (order line totals on \
             order_items); sum them there and group by the parent's date with \
             fk->date:month.""";

@@ -16,6 +16,7 @@ import com.example.dynamicmeta.data.EntityModel;
 import com.example.dynamicmeta.data.EntityNotFoundException;
 import com.example.dynamicmeta.data.QueryParameterParser;
 import com.example.dynamicmeta.data.RelatedGroupResolver;
+import com.example.dynamicmeta.data.ResolvedFilter;
 import com.example.dynamicmeta.data.ResolvedGroup;
 import com.example.dynamicmeta.data.SchemaCache;
 import com.example.dynamicmeta.data.SourceNotFoundException;
@@ -32,12 +33,16 @@ import com.example.dynamicmeta.data.SourceSchema;
  * the messages can be sent back to the LLM. Widget text never reaches SQL:
  * it only flows through these parameter maps and parsers.
  * <p>
- * A related group ({@code fk_column->target_column}) is resolved with the
- * same {@link RelatedGroupResolver} the aggregate endpoint uses — when the
+ * A related group ({@code fk_column->target_column}) and a related filter
+ * ({@code operator.fk_column->target_column}) are resolved with the same
+ * {@link RelatedGroupResolver} the aggregate endpoint uses — when the
  * validator was built with one — and the statement is then planned the same
  * way: a same-source link as a join, a cross-source link through the
  * endpoint's two-step base plan. Resolver failures (a proposed link, a
- * missing target column) are reported as widget errors.
+ * missing target column, a value that cannot be converted for the target
+ * column) are reported as widget errors. Related filters work on kpis and
+ * charts only: a table widget runs a plain row query, so the structure check
+ * refuses a related filter on a table.
  */
 public final class DashboardSpecValidator {
 
@@ -48,9 +53,12 @@ public final class DashboardSpecValidator {
     /**
      * Filter keys must carry an operator prefix, so a spec can never slip a
      * reserved parameter such as limit, group or fields in through filters.
+     * A key may also name a column of a linked table,
+     * {@code operator.fk_column->target_column}: exactly one arrow, with
+     * neither part carrying a dot or whitespace.
      */
     private static final Pattern FILTER_KEY_PATTERN =
-            Pattern.compile("(eq|neq|gt|gte|lt|lte|contains|isnull)\\.[^.\\s]+");
+            Pattern.compile("(eq|neq|gt|gte|lt|lte|contains|isnull)\\.[^.\\s>]+(->[^.\\s>]+)?");
     private static final int MAX_METRIC_OUTPUTS = 5;
     private static final int MAX_FIELDS = 12;
     private static final int MAX_LIMIT = 100;
@@ -63,9 +71,9 @@ public final class DashboardSpecValidator {
 
     /**
      * Creates a validator that checks widget queries against the cached
-     * schemas without related-group support: a widget grouping by a linked
-     * table fails exactly as the aggregate endpoint fails when the graph is
-     * off.
+     * schemas without related-group or related-filter support: a widget
+     * grouping or filtering by a linked table fails exactly as the aggregate
+     * endpoint fails when the graph is off.
      */
     public DashboardSpecValidator(SchemaCache schemaCache,
                                   QueryParameterParser queryParameterParser) {
@@ -75,9 +83,9 @@ public final class DashboardSpecValidator {
     /**
      * Creates a validator that checks widget queries against the schemas
      * cached for the data API, with the same page-size bounds the endpoints
-     * enforce, and resolves related groups with the given resolver (null
-     * when the graph is unavailable, which rejects related groups like the
-     * endpoint does).
+     * enforce, and resolves related groups and related filters with the
+     * given resolver (null when the graph is unavailable, which rejects both
+     * like the endpoint does).
      */
     public DashboardSpecValidator(SchemaCache schemaCache,
                                   QueryParameterParser queryParameterParser,
@@ -157,11 +165,18 @@ public final class DashboardSpecValidator {
             errors.add(prefix + ": " + exception.getMessage());
             return;
         }
+        List<ResolvedFilter> filters;
+        try {
+            filters = resolveFilters(widget.entity(), resolved, spec);
+        } catch (IllegalArgumentException exception) {
+            errors.add(prefix + ": " + exception.getMessage());
+            return;
+        }
         List<String> groupNames = spec.groupBy().stream()
                 .map(AggregateSpec.Group::outputName).toList();
         List<String> metricNames;
         try {
-            metricNames = metricNames(resolved, spec, plan);
+            metricNames = metricNames(resolved, spec, plan, filters);
         } catch (IllegalArgumentException exception) {
             errors.add(prefix + ": " + exception.getMessage());
             return;
@@ -234,21 +249,47 @@ public final class DashboardSpecValidator {
     }
 
     /**
+     * Plans the widget's related filters exactly as {@link
+     * com.example.dynamicmeta.data.DataQueryService} does: a spec without one
+     * resolves empty without touching the graph, and each filter gets the same
+     * link lookup and value conversion a related group uses, with cross-source
+     * links reserved for the endpoint's key-lookup step. Without a resolver —
+     * the graph is off — a related filter is refused with the endpoint's
+     * message.
+     */
+    private List<ResolvedFilter> resolveFilters(String entityId, ResolvedEntity resolved,
+                                                AggregateSpec spec) {
+        if (spec.relatedFilters().isEmpty()) {
+            return List.of();
+        }
+        if (relatedGroupResolver == null) {
+            throw new IllegalArgumentException(
+                    "filtering by a related table needs graph-enabled: true");
+        }
+        return relatedGroupResolver.resolveFilters(
+                entityId.substring(0, entityId.indexOf(':')), resolved.entity(), spec);
+    }
+
+    /**
      * The metric output names the aggregate endpoint would return, resolved
-     * by the real {@link AggregateBuilder} with the endpoint's three-argument
-     * overload, so same-source related groups are accepted through their join
-     * plan. The statement is built first — the same pure path
-     * {@link com.example.dynamicmeta.data.DataQueryService} runs for the
-     * aggregate endpoint — so groups, metrics and the sort name are validated
-     * exactly as the data API validates them. A cross-source plan is built
-     * from the endpoint's step-1 base plan instead (related groups rewritten
-     * to their plain link columns, no sort), which the two-step read then
-     * merges; its sort is checked against the output names the merged rows
-     * carry, as {@link com.example.dynamicmeta.data.CrossSourceGroupMerger}
+     * by the real {@link AggregateBuilder} with the endpoint's joined-filter
+     * overload, so same-source related groups and related filters are
+     * accepted through their join plan. The statement is built first — the
+     * same pure path {@link com.example.dynamicmeta.data.DataQueryService}
+     * runs for the aggregate endpoint — so groups, metrics and the sort name
+     * are validated exactly as the data API validates them. A cross-source
+     * related filter is not part of any statement here: the endpoint would
+     * run it as a key lookup, and its link and value were already checked by
+     * {@link RelatedGroupResolver#resolveFilters}. A cross-source group plan
+     * is built from the endpoint's step-1 base plan instead (related groups
+     * rewritten to their plain link columns, no sort), which the two-step
+     * read then merges; its sort is checked against the output names the
+     * merged rows carry, as {@link com.example.dynamicmeta.data.CrossSourceGroupMerger}
      * does at run time.
      */
     private static List<String> metricNames(ResolvedEntity resolved, AggregateSpec spec,
-                                            List<ResolvedGroup> plan) {
+                                            List<ResolvedGroup> plan,
+                                            List<ResolvedFilter> filters) {
         DatabaseType databaseType = DatabaseType.fromId(resolved.schema().databaseType());
         if (databaseType == null) {
             throw new IllegalArgumentException(
@@ -259,8 +300,11 @@ public final class DashboardSpecValidator {
         boolean crossSource = plan.stream()
                 .anyMatch(group -> group.related() && !group.sameSource());
         if (!crossSource) {
-            builder.aggregate(resolved.entity(), spec, plan);
-            return builder.metricAliases(resolved.entity(), spec, plan);
+            List<ResolvedFilter> joined = filters.stream()
+                    .filter(ResolvedFilter::sameSource).toList();
+            AggregateSpec joinedSpec = withJoinedFilters(spec, joined);
+            builder.aggregate(resolved.entity(), joinedSpec, plan, joined);
+            return builder.metricAliases(resolved.entity(), joinedSpec, plan, joined);
         }
         List<ResolvedGroup> basePlan = plan.stream()
                 .map(DashboardSpecValidator::withoutLink).toList();
@@ -272,6 +316,21 @@ public final class DashboardSpecValidator {
         List<String> metrics = builder.metricAliases(resolved.entity(), baseSpec, basePlan);
         checkCrossSourceSort(spec, metrics);
         return metrics;
+    }
+
+    /**
+     * The spec narrowed to the related filters that became join plans: the
+     * builder refuses related filters it was not handed plans for, and a
+     * cross-source filter is executed as a key lookup, never as a join.
+     */
+    private static AggregateSpec withJoinedFilters(AggregateSpec spec,
+                                                   List<ResolvedFilter> joined) {
+        if (joined.size() == spec.relatedFilters().size()) {
+            return spec;
+        }
+        return new AggregateSpec(spec.groupBy(), spec.metrics(), spec.equals(), spec.notEquals(),
+                spec.contains(), spec.nullChecks(), spec.ranges(), spec.sort(), spec.limit(),
+                joined.stream().map(ResolvedFilter::filter).toList());
     }
 
     /** Mirrors the data service's rewrite of a cross-source group to its link column. */
@@ -369,11 +428,15 @@ public final class DashboardSpecValidator {
             errors.add(prefix + ": at most " + MAX_FILTERS + " filters are allowed, found "
                     + widget.filters().size());
         }
+        boolean aggregate = !DashboardWidget.TYPE_TABLE.equals(widget.type());
         for (String key : widget.filters().keySet()) {
-            if (key == null || !FILTER_KEY_PATTERN.matcher(key).matches()) {
-                errors.add(prefix + ": filter '" + key + "' must be operator.column, for example"
-                        + " eq.status or gte.created_at (operators: eq, neq, gt, gte, lt, lte,"
-                        + " contains, isnull)");
+            if (key != null && key.contains("->") && !aggregate) {
+                errors.add(prefix + ": related filters work on charts and KPIs, not tables");
+            } else if (key == null || !FILTER_KEY_PATTERN.matcher(key).matches()) {
+                errors.add(prefix + ": filter '" + key + "' must be operator.column or"
+                        + " operator.fk_column->target_column, for example eq.status,"
+                        + " gte.created_at or neq.order_id->status (operators: eq, neq, gt,"
+                        + " gte, lt, lte, contains, isnull)");
             }
         }
         switch (widget.type() == null ? "" : widget.type()) {

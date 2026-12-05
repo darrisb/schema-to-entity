@@ -111,6 +111,19 @@ class DashboardPromptTests {
     }
 
     @Test
+    void systemTextCarriesTheRelatedFilterRule() {
+        String system = prompt.systemText();
+
+        assertThat(system)
+                .contains("Filters may also use a linked table: operator.fk_column->target_column"
+                        + " (examples: neq.order_id->status: cancelled,"
+                        + " gte.order_id->order_date: 2025-01-01). Use this when the column you"
+                        + " need to filter on is in a linked table, for example to exclude"
+                        + " cancelled orders or to limit by the order date when summing"
+                        + " order_items.");
+    }
+
+    @Test
     void systemTextCarriesTheDescriptionRule() {
         String system = prompt.systemText();
 
