@@ -2,6 +2,8 @@ package com.example.dynamicmeta.dashboard;
 
 import java.util.Map;
 
+import com.example.dynamicmeta.SchemaToEntityProperties;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -10,22 +12,32 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Ask-a-question endpoint: turns a natural-language question into a validated
- * dashboard spec. The LLM answers with a spec only — every number a widget
- * shows later comes from the normal read-only data API.
+ * Ask-a-question endpoints: turns a natural-language question into a validated
+ * dashboard spec, and summarizes an existing spec's widgets with checked
+ * numbers. The LLM answers with a spec and with summary text only — every
+ * number a widget shows comes from the normal read-only data API.
  */
 @RestController
 @RequestMapping("/api/dashboards")
 public final class DashboardController {
 
     private final DashboardGenerator generator;
+    private final DashboardSummarizer summarizer;
+    private final SchemaToEntityProperties properties;
 
-    public DashboardController(DashboardGenerator generator) {
+    public DashboardController(DashboardGenerator generator, DashboardSummarizer summarizer,
+                               SchemaToEntityProperties properties) {
         this.generator = generator;
+        this.summarizer = summarizer;
+        this.properties = properties;
     }
 
     /** The request body: the question to answer with a dashboard. */
     public record GenerateRequest(String question) {
+    }
+
+    /** The request body: the spec whose widgets should be summarized. */
+    public record SummaryRequest(DashboardSpec spec) {
     }
 
     /**
@@ -44,8 +56,35 @@ public final class DashboardController {
                 "errors", result.errors(), "attempts", result.attempts()));
     }
 
+    /**
+     * Summarizes an existing dashboard: validates the spec with the generation
+     * validator, runs every widget query through the read-only data service and
+     * asks the LLM once for one short summary per widget, kept only when every
+     * number it mentions is backed by that widget's facts. {@code 200} with the
+     * summaries ({@code text} null when a summary was dropped or missing),
+     * {@code 422} with the errors for an invalid spec, {@code 502} when the
+     * chat request or a widget query failed and {@code 404} while
+     * {@code dashboard-summaries-enabled} is false.
+     */
+    @PostMapping("/summary")
+    public ResponseEntity<?> summarize(@RequestBody SummaryRequest request) {
+        if (!properties.isDashboardSummariesEnabled()) {
+            return ResponseEntity.notFound().build();
+        }
+        DashboardSummarizer.SummaryResult result = summarizer.summarize(request.spec());
+        if (result.isValid()) {
+            return ResponseEntity.ok(result.response());
+        }
+        return ResponseEntity.unprocessableEntity().body(Map.of("errors", result.errors()));
+    }
+
     @ExceptionHandler(LlmChatException.class)
     ResponseEntity<Map<String, String>> badGateway(LlmChatException exception) {
+        return ResponseEntity.status(502).body(Map.of("error", exception.getMessage()));
+    }
+
+    @ExceptionHandler(WidgetQueryException.class)
+    ResponseEntity<Map<String, String>> widgetQueryFailure(WidgetQueryException exception) {
         return ResponseEntity.status(502).body(Map.of("error", exception.getMessage()));
     }
 

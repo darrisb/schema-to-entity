@@ -14,6 +14,7 @@ import com.example.dynamicmeta.SchemaToEntityProperties.SourceProperties;
 import com.example.dynamicmeta.connection.ConnectionPolicy;
 import com.example.dynamicmeta.connection.ConnectionStringParser;
 import com.example.dynamicmeta.connection.JdbcConnectionFactory;
+import com.example.dynamicmeta.data.DataQueryService;
 import com.example.dynamicmeta.data.DataSourceDefinitions;
 import com.example.dynamicmeta.data.QueryParameterParser;
 import com.example.dynamicmeta.data.SchemaCache;
@@ -32,15 +33,17 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestClient;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Status codes of the generate endpoint, driven by a fake chat client
- * against the real generator and validator: the result when the LLM produced
- * a valid spec, 422 with the errors when it could not, 502 when the chat
- * request failed and 400 for a bad question.
+ * Status codes of the dashboard endpoints, driven by a fake chat client
+ * against the real generator, summarizer and validator: the result when the
+ * LLM produced a valid spec, 422 with the errors when it could not, 502 when
+ * the chat request failed, 400 for a bad question, and for summaries the
+ * 404-when-disabled gate, the checked 200 and the dropped invented number.
  */
 class DashboardControllerTests {
 
@@ -161,11 +164,63 @@ class DashboardControllerTests {
                 .andExpect(jsonPath("$.error").value("question is required"));
     }
 
+    @Test
+    void summaryIsNotFoundWhileDisabled() throws Exception {
+        // dashboard-summaries-enabled defaults to false
+        mvc(new FakeClient(List.of()))
+                .perform(post("/api/dashboards/summary")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spec\":" + VALID_SPEC + "}"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void summaryRejectsAnInvalidSpec() throws Exception {
+        properties.setDashboardSummariesEnabled(true);
+        mvc(new FakeClient(List.of()))
+                .perform(post("/api/dashboards/summary")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spec\":" + INVALID_SPEC + "}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.errors[0]").value("w1: unknown entity billing:nope"));
+    }
+
+    @Test
+    void summaryRunsTheWidgetAndKeepsABackedText() throws Exception {
+        properties.setDashboardSummariesEnabled(true);
+        mvc(new FakeClient(List.of("{\"w1\":\"There were 2 sales in total.\"}")))
+                .perform(post("/api/dashboards/summary")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spec\":" + VALID_SPEC + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summaries.w1.text").value("There were 2 sales in total."))
+                .andExpect(jsonPath("$.summaries.w1.facts[0].name").value("value"))
+                .andExpect(jsonPath("$.summaries.w1.facts[0].value").value(2));
+    }
+
+    @Test
+    void summaryWithAnInventedNumberIsDroppedButItsFactsStay() throws Exception {
+        properties.setDashboardSummariesEnabled(true);
+        mvc(new FakeClient(List.of("{\"w1\":\"There were 900 sales in total.\"}")))
+                .perform(post("/api/dashboards/summary")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spec\":" + VALID_SPEC + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summaries.w1.text").value(nullValue()))
+                .andExpect(jsonPath("$.summaries.w1.facts[0].value").value(2));
+    }
+
     private MockMvc mvc(LlmChatClient client) {
         DashboardGenerator generator = new DashboardGenerator(client,
                 new DashboardPrompt(summary, Clock.systemUTC()),
                 new DashboardSpecValidator(cache, new QueryParameterParser(properties)));
-        return MockMvcBuilders.standaloneSetup(new DashboardController(generator)).build();
+        DataQueryService dataQueryService = new DataQueryService(registry, cache,
+                new QueryParameterParser(properties), properties);
+        DashboardSummarizer summarizer = new DashboardSummarizer(
+                new DashboardSpecValidator(cache, new QueryParameterParser(properties)),
+                WidgetReader.through(dataQueryService), client);
+        return MockMvcBuilders.standaloneSetup(
+                new DashboardController(generator, summarizer, properties)).build();
     }
 
     /** A chat client that replays canned answers, or fails on demand. */
@@ -195,6 +250,8 @@ class DashboardControllerTests {
             statement.execute("DROP ALL OBJECTS");
             statement.execute("create table sales (id bigint primary key, "
                     + "status varchar(20), total numeric(10,2))");
+            statement.execute("insert into sales (id, status, total) values "
+                    + "(1, 'paid', 10.50), (2, 'paid', 20.50)");
         }
     }
 }

@@ -23,7 +23,9 @@ import com.example.dynamicmeta.dashboard.DashboardController;
 import com.example.dynamicmeta.dashboard.DashboardGenerator;
 import com.example.dynamicmeta.dashboard.DashboardPrompt;
 import com.example.dynamicmeta.dashboard.DashboardSpecValidator;
+import com.example.dynamicmeta.dashboard.DashboardSummarizer;
 import com.example.dynamicmeta.dashboard.LlmChatClient;
+import com.example.dynamicmeta.dashboard.WidgetReader;
 import com.example.dynamicmeta.data.DataController;
 import com.example.dynamicmeta.data.DataCorsConfiguration;
 import com.example.dynamicmeta.data.DataQueryService;
@@ -368,10 +370,27 @@ public class SchemaToEntityAutoConfiguration {
                             dashboardSpecValidator);
                 }
 
+                /**
+                 * SM-003: the summarizer itself is cheap to hold; the
+                 * {@code dashboard-summaries-enabled} switch is checked by the
+                 * controller so the summary endpoint answers 404 while it is
+                 * off, rather than the mapping coming and going with the flag.
+                 */
                 @Bean
                 @ConditionalOnMissingBean
-                DashboardController dashboardController(DashboardGenerator dashboardGenerator) {
-                    return new DashboardController(dashboardGenerator);
+                DashboardSummarizer dashboardSummarizer(DashboardSpecValidator dashboardSpecValidator,
+                        DataQueryService dataQueryService, LlmChatClient llmChatClient) {
+                    return new DashboardSummarizer(dashboardSpecValidator,
+                            WidgetReader.through(dataQueryService), llmChatClient);
+                }
+
+                @Bean
+                @ConditionalOnMissingBean
+                DashboardController dashboardController(DashboardGenerator dashboardGenerator,
+                        DashboardSummarizer dashboardSummarizer,
+                        SchemaToEntityProperties properties) {
+                    return new DashboardController(dashboardGenerator, dashboardSummarizer,
+                            properties);
                 }
             }
         }

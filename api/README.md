@@ -140,6 +140,7 @@ schema-to-entity:
 | `schema-to-entity.pages-dir` | `./pages` | Folder holding current page documents and their short history. |
 | `schema-to-entity.page-allowed-origins` | `[]` | Browser origins allowed to call `/api/pages/**`. Empty sends no CORS headers. |
 | `schema-to-entity.dashboard-enabled` | `false` | Registers the ask-a-question dashboard endpoint at `/api/dashboards/**`. Requires `llm-enabled`. See "Dashboards (ask a question)" below. |
+| `schema-to-entity.dashboard-summaries-enabled` | `false` | Lets `POST /api/dashboards/summary` answer; while false that endpoint returns `404`. Requires `dashboard-enabled`. See "Dashboards (ask a question)" below. |
 | `schema-to-entity.dashboard-llm-url` | `http://localhost:8080/v1` | OpenAI-compatible chat completions server the question and schema summary are sent to. |
 | `schema-to-entity.dashboard-llm-model` | *(unset)* | Optional model name sent with each chat request. |
 | `schema-to-entity.dashboard-llm-api-key` | *(unset)* | Optional bearer token for the chat server. |
@@ -808,6 +809,39 @@ A validated spec comes back with `200`:
 | **422** Unprocessable Entity | No valid spec after two LLM answers; `errors` lists the last validation failures, `attempts` is 2 and `spec` is null. |
 | **502** Bad Gateway | The chat request to the LLM server itself failed; the message names the status and a trimmed body with the API key redacted. |
 
+#### `POST /api/dashboards/summary` — checked summaries for a spec
+
+```bash
+curl -X POST http://localhost:8080/api/dashboards/summary \
+  -H 'Content-Type: application/json' \
+  -d '{"spec": {"title": "Revenue by month", "widgets": [ ...the spec from generate... ]}}'
+```
+
+The server validates the spec with the same validator, runs every widget query itself through the read-only data service (`/api/data/{source}/{entity}/aggregate` for kpis and charts, the row query for tables), and turns each result into facts. One LLM call then writes one short summary per widget **from the facts only** — the model never sees a raw row. A summary that mentions a number no fact backs (within 1% of a fact value, of a fact value expressed in thousands/millions/billions, or a year or day of month appearing in a fact label) is dropped: its `text` comes back `null` while the widget's facts are still returned, so a caller can always show the checked numbers.
+
+```json
+{
+  "summaries": {
+    "w1": {
+      "text": "Revenue reached $8.4M, with March the strongest month.",
+      "facts": [
+        { "name": "sum_amount_total", "label": null, "value": 8420000.00 },
+        { "name": "sum_amount_highest", "label": "Mar 2026", "value": 3100000.00 },
+        { "name": "sum_amount_lowest", "label": "Jan 2026", "value": 1580000.00 },
+        { "name": "sum_amount_points", "label": null, "value": 3 }
+      ]
+    }
+  }
+}
+```
+
+| Status | When |
+|---|---|
+| **200** OK | Every widget was queried and answered with; `summaries` holds one entry per widget id, `text` null when its summary was dropped or the model omitted it. |
+| **404** Not Found | `schema-to-entity.dashboard-summaries-enabled` is false (the default). |
+| **422** Unprocessable Entity | The spec failed validation; `errors` lists the problems, prefixed by widget id like generation does. |
+| **502** Bad Gateway | The chat request failed or a widget query could not run; widget query failures carry the generic `Widget query failed` (driver messages are logged, never returned). |
+
 ### The spec format (version 1)
 
 ```json
@@ -863,6 +897,7 @@ If the first answer fails, every error is sent back to the LLM for exactly one c
 | Property | Default | Description |
 |---|---|---|
 | `schema-to-entity.dashboard-enabled` | `false` | Registers the dashboard generation beans and `POST /api/dashboards/generate`. Also requires `llm-enabled`. |
+| `schema-to-entity.dashboard-summaries-enabled` | `false` | Lets `POST /api/dashboards/summary` answer; while false that endpoint returns `404`. Also requires `dashboard-enabled`. |
 | `schema-to-entity.dashboard-llm-url` | `http://localhost:8080/v1` | Base URL of an OpenAI-compatible chat completions server (llama.cpp `llama-server`, vLLM, Ollama, OpenAI); the client POSTs `/chat/completions` there. |
 | `schema-to-entity.dashboard-llm-model` | *(unset)* | Optional model name sent with each request. |
 | `schema-to-entity.dashboard-llm-api-key` | *(unset)* | Optional bearer token; it is redacted from error messages. |
