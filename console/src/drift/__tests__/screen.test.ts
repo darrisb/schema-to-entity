@@ -134,6 +134,9 @@ function fakeClient(
         throw behaviour.renameError;
       }
     },
+    generateDashboard: fail,
+    queryAggregate: fail,
+    getJson: fail,
   };
   return { client, calls };
 }
@@ -316,6 +319,15 @@ test("a getDrift failure is shown in the screen error area", async () => {
     },
     acceptDrift: async () => DEMO,
     confirmRename: async () => {},
+    generateDashboard: async () => {
+      throw new Error("no");
+    },
+    queryAggregate: async () => {
+      throw new Error("no");
+    },
+    getJson: async (): Promise<never> => {
+      throw new Error("no");
+    },
   };
   const container = document.createElement("div");
   document.body.appendChild(container);

@@ -115,6 +115,70 @@ export interface DataPage {
   offset: number | null;
 }
 
+/**
+ * The kind of widget a spec names (DashboardWidget.TYPE_* constants).
+ * Validated server-side, so a delivered spec only carries these four.
+ */
+export type DashboardWidgetType = "kpi" | "bar-chart" | "line-chart" | "table";
+
+/** How a widget formats its values (DashboardWidget.FORMAT_* constants). */
+export type DashboardWidgetFormat = "number" | "currency" | "percent";
+
+/**
+ * One widget of a dashboard spec (com.example.dynamicmeta.dashboard.
+ * DashboardWidget). Java serializes every record component, so the optional
+ * text fields arrive as null and the collections arrive always, empty when
+ * the spec did not name them. kpi, bar-chart and line-chart aggregate
+ * (groupBy + metrics), tables page raw rows (fields).
+ */
+export interface DashboardWidget {
+  id: string;
+  type: DashboardWidgetType;
+  title: string;
+  /** "source:entity", lower-cased, as the data endpoints address it. */
+  entity: string;
+  groupBy: string[];
+  metrics: string[];
+  /** Filter parameters keyed "prefix.column", for example "eq.status". */
+  filters: Record<string, string>;
+  fields: string[];
+  sort: string | null;
+  limit: number | null;
+  /** Output name of the category axis; charts only. */
+  x: string | null;
+  /** Metric output names the widget displays. */
+  y: string[];
+  format: DashboardWidgetFormat | null;
+}
+
+/** A dashboard description (com.example.dynamicmeta.dashboard.DashboardSpec). */
+export interface DashboardSpec {
+  title: string;
+  widgets: DashboardWidget[];
+}
+
+/**
+ * The ask-a-question outcome (DashboardGenerator.DashboardResult): a spec
+ * when generation succeeded, otherwise the collected validation errors and
+ * how many LLM attempts it took.
+ */
+export interface DashboardResult {
+  spec: DashboardSpec | null;
+  errors: string[];
+  attempts: number;
+}
+
+/**
+ * Aggregate column metadata and rows (DataQueryService.AggregateResult):
+ * the output names of the groups and metrics, then one row object per
+ * bucket keyed by those names.
+ */
+export interface AggregateResult {
+  groups: string[];
+  metrics: string[];
+  rows: Record<string, unknown>[];
+}
+
 /** What a drift check found (DriftReport.Status, serialized @JsonValue). */
 export type DriftStatus = "unchanged" | "changed" | "baseline-created" | "unavailable";
 

@@ -102,6 +102,25 @@ public class SchemaToEntityProperties {
      */
     private List<String> dataAllowedOrigins = List.of();
 
+    /** Off by default: the ask-a-question dashboard endpoints are opt-in. */
+    private boolean dashboardEnabled = false;
+    /**
+     * Base URL of an OpenAI-compatible chat completions server (llama.cpp
+     * server, vLLM, Ollama, OpenAI), without the trailing
+     * {@code /chat/completions}.
+     */
+    private String dashboardLlmUrl = "http://localhost:8080/v1";
+    /** Model name sent to the chat completions server; empty omits the model field. */
+    private String dashboardLlmModel;
+    /**
+     * API key sent as a Bearer token; empty sends no Authorization header.
+     * Supply keys from the environment through placeholders such as
+     * {@code ${LLM_API_KEY}}; never commit literal keys.
+     */
+    private String dashboardLlmApiKey;
+    /** How long a single chat completions request may take. */
+    private Duration dashboardLlmTimeout = Duration.ofSeconds(120);
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -296,6 +315,46 @@ public class SchemaToEntityProperties {
 
     public List<String> getDataAllowedOrigins() {
         return dataAllowedOrigins;
+    }
+
+    public boolean isDashboardEnabled() {
+        return dashboardEnabled;
+    }
+
+    public void setDashboardEnabled(boolean dashboardEnabled) {
+        this.dashboardEnabled = dashboardEnabled;
+    }
+
+    public String getDashboardLlmUrl() {
+        return dashboardLlmUrl;
+    }
+
+    public void setDashboardLlmUrl(String dashboardLlmUrl) {
+        this.dashboardLlmUrl = dashboardLlmUrl;
+    }
+
+    public String getDashboardLlmModel() {
+        return dashboardLlmModel;
+    }
+
+    public void setDashboardLlmModel(String dashboardLlmModel) {
+        this.dashboardLlmModel = dashboardLlmModel;
+    }
+
+    public String getDashboardLlmApiKey() {
+        return dashboardLlmApiKey;
+    }
+
+    public void setDashboardLlmApiKey(String dashboardLlmApiKey) {
+        this.dashboardLlmApiKey = dashboardLlmApiKey;
+    }
+
+    public Duration getDashboardLlmTimeout() {
+        return dashboardLlmTimeout;
+    }
+
+    public void setDashboardLlmTimeout(Duration dashboardLlmTimeout) {
+        this.dashboardLlmTimeout = dashboardLlmTimeout;
     }
 
     public void setDataAllowedOrigins(List<String> dataAllowedOrigins) {

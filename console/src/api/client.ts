@@ -10,8 +10,10 @@
  */
 
 import type {
+  AggregateResult,
   DataPage,
   DriftReport,
+  DashboardResult,
   EntityDescriptor,
   RelationshipStatus,
   SchemaGraph,
@@ -62,6 +64,12 @@ export interface ApiClient {
   acceptDrift(source: string, fingerprint: string): Promise<DriftReport>;
   /** Move overlay edits from one id to another after a confirmed rename; returns 204. */
   confirmRename(source: string, from: string, to: string): Promise<void>;
+  /** Asks the LLM-backed endpoint for a validated dashboard spec. */
+  generateDashboard(question: string): Promise<DashboardResult>;
+  /** Runs one aggregate widget query by its full URL. */
+  queryAggregate(url: string): Promise<AggregateResult>;
+  /** Plain GET of any API URL, with the parsed JSON out. */
+  getJson<T>(url: string): Promise<T>;
 }
 
 /** Appends a query string when the params are non-empty, so plain GETs stay bare. */
@@ -76,12 +84,17 @@ function withQuery(path: string, params: URLSearchParams): string {
  * text, else a generic HTTP label when the body and text are both absent.
  */
 async function readErrorMessage(response: Response): Promise<string> {
-  let body: unknown;
+  let body: unknown = null;
   try {
     body = await response.json();
   } catch {
     body = null;
   }
+  return messageFromBody(body, response);
+}
+
+/** The message a parsed error body carries, with the status-text fallback. */
+function messageFromBody(body: unknown, response: Response): string {
   if (body !== null && typeof body === "object") {
     const fields = body as Record<string, unknown>;
     for (const key of ["message", "error"]) {
@@ -92,6 +105,53 @@ async function readErrorMessage(response: Response): Promise<string> {
     }
   }
   return response.statusText || `HTTP ${response.status}`;
+}
+
+/**
+ * The generate endpoint answers 422 with {"errors": [...], "attempts": n}
+ * when the LLM could not produce a valid spec; the message lists every
+ * error so the caller can show what went wrong. Other failure shapes fall
+ * back to the usual body fields and status text.
+ */
+async function readGenerateErrorMessage(response: Response): Promise<string> {
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (body !== null && typeof body === "object") {
+    const errors = (body as Record<string, unknown>).errors;
+    if (Array.isArray(errors)) {
+      const messages = errors.filter(
+        (entry): entry is string => typeof entry === "string" && entry.length > 0,
+      );
+      if (messages.length > 0) {
+        return messages.join("; ");
+      }
+    }
+  }
+  return messageFromBody(body, response);
+}
+
+/**
+ * Asks for a dashboard: POST /api/dashboards/generate with the question.
+ * Unlike the other calls, 422 carries the spec errors list, so it builds
+ * its message from that body before falling back to the shared one.
+ */
+async function postGenerate(
+  fetchImpl: FetchImpl,
+  question: string,
+): Promise<DashboardResult> {
+  const response = await fetchImpl("/api/dashboards/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question }),
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, await readGenerateErrorMessage(response));
+  }
+  return (await response.json()) as DashboardResult;
 }
 
 /** One request: JSON in when a body is given, parsed JSON or undefined out. */
@@ -197,5 +257,15 @@ export function createClient(fetchImpl: FetchImpl = fetch): ApiClient {
       const path = `/api/graph/drift/${encodeURIComponent(source)}/renames`;
       return request<void>(fetchImpl, "POST", path, { from, to });
     },
+
+    generateDashboard(question) {
+      return postGenerate(fetchImpl, question);
+    },
+
+    queryAggregate(url) {
+      return request<AggregateResult>(fetchImpl, "GET", url);
+    },
+
+    getJson: <T>(url: string): Promise<T> => request<T>(fetchImpl, "GET", url),
   };
 }

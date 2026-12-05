@@ -1,0 +1,121 @@
+package com.example.dynamicmeta.dashboard;
+
+import java.sql.Connection;
+import java.sql.Statement;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.Clock;
+import java.util.List;
+import java.util.Map;
+
+import com.example.dynamicmeta.SchemaDiscoveryService;
+import com.example.dynamicmeta.SchemaToEntityProperties;
+import com.example.dynamicmeta.SchemaToEntityProperties.SourceProperties;
+import com.example.dynamicmeta.connection.ConnectionPolicy;
+import com.example.dynamicmeta.connection.ConnectionStringParser;
+import com.example.dynamicmeta.connection.JdbcConnectionFactory;
+import com.example.dynamicmeta.data.DataSourceDefinitions;
+import com.example.dynamicmeta.data.SchemaCache;
+import com.example.dynamicmeta.data.SourceRegistry;
+import com.example.dynamicmeta.graph.OverlayStore;
+import com.example.dynamicmeta.graph.SchemaGraphBuilder;
+import com.example.dynamicmeta.llm.SchemaSummary;
+
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The prompt carries the spec format and every output rule, today's date
+ * from the injected clock and the schema summary text of all sources; the
+ * question itself is the user message.
+ */
+class DashboardPromptTests {
+
+    private static final String URL = "jdbc:h2:mem:ste_dashboard_prompt;DB_CLOSE_DELAY=-1";
+    private static final ConnectionStringParser PARSER = new ConnectionStringParser();
+    private static final ConnectionPolicy POLICY = new ConnectionPolicy(List.of(), true);
+    private static final Clock CLOCK = Clock.fixed(
+            Instant.parse("2026-12-04T10:15:00Z"), ZoneOffset.UTC);
+
+    @TempDir
+    java.nio.file.Path tempDir;
+
+    private SourceRegistry registry;
+    private DashboardPrompt prompt;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        seed();
+        SourceProperties source = new SourceProperties();
+        source.setUrl(URL);
+        source.setUsername("sa");
+        source.setPassword("");
+        source.setSchema("PUBLIC");
+
+        SchemaToEntityProperties properties = new SchemaToEntityProperties();
+        properties.setSources(Map.of("billing", source));
+
+        registry = new SourceRegistry(DataSourceDefinitions.from(properties, PARSER, POLICY),
+                new JdbcConnectionFactory(Duration.ofSeconds(10), Duration.ofSeconds(60)),
+                PARSER, Duration.ofSeconds(10));
+        SchemaCache cache = new SchemaCache(registry,
+                new SchemaDiscoveryService(null, properties, POLICY,
+                        new JdbcConnectionFactory(Duration.ofSeconds(10), Duration.ofSeconds(60))),
+                properties);
+        SchemaSummary summary = new SchemaSummary(new SchemaGraphBuilder(registry, cache),
+                new OverlayStore(tempDir.resolve("overlay.json")), cache, registry, properties);
+        prompt = new DashboardPrompt(summary, CLOCK);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (registry != null) registry.destroy();
+    }
+
+    @Test
+    void systemTextContainsTheSpecFormatRulesTodayAndSummary() {
+        String system = prompt.systemText();
+
+        assertThat(system)
+                .contains("\"title\": \"Revenue overview\"")
+                .contains("Output names follow the aggregate endpoint")
+                .contains("Return only one JSON object, no prose, no code fences.")
+                .contains("Use only entities, columns and relationships listed below.")
+                .contains("Never invent numbers.")
+                .contains("Prefer line-chart for values over time, bar-chart for comparing "
+                        + "categories, kpi for single totals, table for lists.")
+                .contains("Use date buckets (column:month) for time questions.")
+                .contains("Today is 2026-12-04.")
+                .contains("billing:invoices (table")
+                .contains("columns: ");
+    }
+
+    @Test
+    void questionIsTheUserMessageAfterTheSystemMessage() {
+        List<LlmChatClient.Message> messages = prompt.messages("Show revenue by month.");
+
+        assertThat(messages).hasSize(2);
+        assertThat(messages.get(0).role()).isEqualTo("system");
+        assertThat(messages.get(0).content()).isEqualTo(prompt.systemText());
+        assertThat(messages.get(1).role()).isEqualTo("user");
+        assertThat(messages.get(1).content()).isEqualTo("Show revenue by month.");
+    }
+
+    private static void seed() throws Exception {
+        JdbcDataSource dataSource = new JdbcDataSource();
+        dataSource.setURL(URL);
+        dataSource.setUser("sa");
+        try (Connection connection = dataSource.getConnection();
+             Statement statement = connection.createStatement()) {
+            statement.execute("DROP ALL OBJECTS");
+            statement.execute("create table invoices (id bigint primary key, "
+                    + "status varchar(20), amount numeric(10,2), created_at date)");
+        }
+    }
+}

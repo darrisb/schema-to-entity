@@ -157,6 +157,61 @@ main {
   margin-top: 0.75rem;
 }
 
+/* DB-008: ask screen */
+.ask-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.ask-controls ui-input {
+  flex: 1 1 320px;
+}
+
+.quick-questions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.dashboard-results {
+  margin-top: 1.25rem;
+}
+
+.dashboard-title {
+  margin: 0 0 0.75rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 0.9rem;
+  align-items: start;
+}
+
+/* Kpis share one full-width row of small tiles above the charts and tables. */
+.dashboard-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.9rem;
+}
+
+.widget-query {
+  margin-top: 0.6rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.375rem;
+  background: #eef1f5;
+  color: var(--console-text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
 /* CN-007: data screen */
 .data-results {
   margin-top: 1.25rem;

@@ -139,6 +139,11 @@ schema-to-entity:
 | `schema-to-entity.pages-enabled` | `false` | Registers the page storage API at `/api/pages/**`. See "Page storage" below. |
 | `schema-to-entity.pages-dir` | `./pages` | Folder holding current page documents and their short history. |
 | `schema-to-entity.page-allowed-origins` | `[]` | Browser origins allowed to call `/api/pages/**`. Empty sends no CORS headers. |
+| `schema-to-entity.dashboard-enabled` | `false` | Registers the ask-a-question dashboard endpoint at `/api/dashboards/**`. Requires `llm-enabled`. See "Dashboards (ask a question)" below. |
+| `schema-to-entity.dashboard-llm-url` | `http://localhost:8080/v1` | OpenAI-compatible chat completions server the question and schema summary are sent to. |
+| `schema-to-entity.dashboard-llm-model` | *(unset)* | Optional model name sent with each chat request. |
+| `schema-to-entity.dashboard-llm-api-key` | *(unset)* | Optional bearer token for the chat server. |
+| `schema-to-entity.dashboard-llm-timeout` | `120s` | Connect and read timeout of the chat request. |
 
 Each source accepts:
 
@@ -750,6 +755,119 @@ Every successful data API response (`/api/data/**`) carries the `X-Schema-Versio
 - The version moves as soon as the cache starts serving the new structure — including when a drift check (a `?check=true` read or a scheduled one) forces rediscovery — so it can change **before** anyone accepts the drift. Accepting a baseline does not itself move any version: the fingerprint already matched the schema.
 
 **Security:** the drift endpoints are admin endpoints, exactly like `/api/graph/**` and `/api/schema/**`. A report names every configured source and its structure, and an accept rewrites the baseline files, so they receive no CORS mapping and have no authentication of their own; they are registered by `graph-enabled`, which is off by default for that reason. Keep them off, or behind authentication and authorization, outside local development — see Known Issues #9, #11 and #12. Nothing in drift detection writes to a source database; the files it writes are the snapshots under `snapshot-dir` and, for a confirmed rename, the overlay.
+
+## Dashboards (ask a question)
+
+The `com.example.dynamicmeta.dashboard` package adds an ask-a-question endpoint: the caller sends a natural-language question, the configured LLM answers with a **dashboard spec** — a JSON description of widgets and the aggregate query behind each — and the API validates that spec against the cached schema before returning it. The LLM never produces numbers or HTML, only a spec, and every number a dashboard shows later comes from the normal read-only data API.
+
+```yaml
+schema-to-entity:
+  data-api-enabled: true
+  graph-enabled: true
+  llm-enabled: true        # dashboards use the LLM feature's schema summary
+  dashboard-enabled: true  # off by default, like every LLM feature
+```
+
+### Endpoint
+
+#### `POST /api/dashboards/generate` — question in, spec out
+
+```bash
+curl -X POST http://localhost:8080/api/dashboards/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "Show revenue by month for paid invoices"}'
+```
+
+A validated spec comes back with `200`:
+
+```json
+{
+  "spec": {
+    "title": "Revenue by month",
+    "widgets": [
+      { "id": "w1", "type": "line-chart", "title": "Revenue by month",
+        "entity": "billing:invoices",
+        "groupBy": ["created_at:month"],
+        "metrics": ["sum:amount"],
+        "filters": { "eq.status": "paid" },
+        "x": "created_at_month",
+        "y": ["sum_amount"],
+        "format": "currency" }
+    ]
+  },
+  "errors": [],
+  "attempts": 1
+}
+```
+
+| Status | When |
+|---|---|
+| **200** OK | A validated spec was produced; `spec` holds it, `errors` is empty and `attempts` counts the LLM turns used (1, or 2 when one correcting turn was needed). |
+| **400** Bad Request | The question is blank or longer than 500 characters. |
+| **422** Unprocessable Entity | No valid spec after two LLM answers; `errors` lists the last validation failures, `attempts` is 2 and `spec` is null. |
+| **502** Bad Gateway | The chat request to the LLM server itself failed; the message names the status and a trimmed body with the API key redacted. |
+
+### The spec format (version 1)
+
+```json
+{
+  "title": "Revenue overview",
+  "widgets": [
+    { "id": "w1", "type": "kpi", "title": "Revenue by month",
+      "entity": "billing:invoices",
+      "groupBy": ["created_at:month"],
+      "metrics": ["sum:amount", "count"],
+      "filters": { "eq.status": "paid", "gte.created_at": "2026-01-01" },
+      "fields": ["id", "status", "amount"],
+      "sort": "created_at_month",
+      "limit": 24,
+      "x": "created_at_month",
+      "y": ["sum_amount"],
+      "format": "currency" }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `title` | Dashboard title, required, at most 120 characters. |
+| `widgets` | Between 1 and 8 widgets. |
+| `id` | Widget id, `[a-z0-9_-]{1,32}`, unique in the spec. |
+| `type` | `kpi`, `bar-chart`, `line-chart` or `table`. |
+| `title` (widget) | Widget title, required, at most 120 characters. |
+| `entity` | `source:entity`, resolved against the cached schema of the named source. |
+| `groupBy` | Aggregate groups, exactly as the aggregate endpoint's `group` parameter accepts; empty for kpi totals and tables. A bucket group `column:month` buckets a date or timestamp column (buckets: `day`, `month`, `quarter`, `year`) — see "Date grouping" below. |
+| `metrics` | Aggregate metrics (`count`, `count:column`, `sum:column`, `avg:column`, `min:column`, `max:column`), exactly as the endpoint's `metric` parameter accepts; empty for tables. |
+| `filters` | At most 10 filters, the same `prefix.column` keys and value conversion the aggregate endpoint accepts. |
+| `fields` | Tables only: 1–12 columns to show. |
+| `sort` | Optional. For aggregate widgets an output name of the query (`created_at_month`, `sum_amount`); for tables a column name, with a leading `-` for descending. |
+| `limit` | Optional, between 1 and 100; the endpoint's own `max-page-size` still applies. |
+| `x` | Charts: the output name of the category axis — a bucket group is `column_bucket` (`created_at_month`), a plain group its column name. |
+| `y` | Chart and kpi output names of metrics — a metric is `function_column` (`sum_amount`), plain `count` is `count`. A kpi needs exactly one `y`, a bar-chart exactly one, a line-chart between 1 and 5. |
+| `format` | Display hint only: `number`, `currency` or `percent`. |
+
+Output names follow the aggregate endpoint, so a widget's `x`/`y` are the column names the query's rows actually carry: a kpi with `metrics: ["sum:amount"]` shows `y: ["sum_amount"]`.
+
+### Validation rules
+
+Validation runs in two stages and collects every problem instead of stopping at the first, so the messages can be sent back to the LLM:
+
+1. **Structure** — the shape above: required fields, widget types, formats, id pattern and uniqueness, widget and title lengths, widget count, limits, filter count and the per-type rules (a kpi needs at least one metric, no `fields` and exactly one `y`; a bar-chart or line-chart needs at least one group, one metric and an `x`; a table has no `metrics` or `groupBy` and 1–12 `fields`).
+2. **Query** — each widget's query is checked against the cached schema. The widget is turned into the same parameter map the data endpoints receive (comma-joined `group`, `metric` and `fields`, every filter under its own key, then `sort` and `limit`) and run through the very parsers those endpoints use, so **a valid spec is exactly a query the data API accepts**: an unknown entity, column, bucket or filter value, too many filters or a bad value conversion all fail with the endpoint's own messages. Chart `x`/`y` names must match the output names the query would actually return, resolved through the same aggregate builder the endpoint uses.
+
+If the first answer fails, every error is sent back to the LLM for exactly one correcting turn; a second failure ends with `422` and the errors. Nothing from the question or the model is ever turned into SQL: widget text only flows through these parameter maps, and values are JDBC bound parameters.
+
+### Configuration
+
+| Property | Default | Description |
+|---|---|---|
+| `schema-to-entity.dashboard-enabled` | `false` | Registers the dashboard generation beans and `POST /api/dashboards/generate`. Also requires `llm-enabled`. |
+| `schema-to-entity.dashboard-llm-url` | `http://localhost:8080/v1` | Base URL of an OpenAI-compatible chat completions server (llama.cpp `llama-server`, vLLM, Ollama, OpenAI); the client POSTs `/chat/completions` there. |
+| `schema-to-entity.dashboard-llm-model` | *(unset)* | Optional model name sent with each request. |
+| `schema-to-entity.dashboard-llm-api-key` | *(unset)* | Optional bearer token; it is redacted from error messages. |
+| `schema-to-entity.dashboard-llm-timeout` | `120s` | Connect and read timeout of the chat request. |
+
+**Security:** everything about a generation leaves the machine — the prompt sends the question plus the schema summary of every configured source (table and column names, overlay labels and descriptions; never row data or sampled values) to `dashboard-llm-url`, so use a local or otherwise trusted LLM server. The endpoint has no authentication or CORS mapping of its own, like the other admin endpoints, and is registered only when `dashboard-enabled` and `llm-enabled` are true. Validation checks that a widget's query *can* run, not that it measures what the question meant — the LLM can still pick the wrong metric (counting unpaid invoices as revenue, say) even when the spec is valid; see Known Issues #16.
 
 ## LLM and assistant access
 

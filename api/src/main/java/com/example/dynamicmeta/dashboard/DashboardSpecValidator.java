@@ -1,0 +1,376 @@
+package com.example.dynamicmeta.dashboard;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import com.example.dynamicmeta.connection.DatabaseType;
+import com.example.dynamicmeta.data.AggregateBuilder;
+import com.example.dynamicmeta.data.AggregateParameterParser;
+import com.example.dynamicmeta.data.AggregateSpec;
+import com.example.dynamicmeta.data.EntityModel;
+import com.example.dynamicmeta.data.EntityNotFoundException;
+import com.example.dynamicmeta.data.QueryParameterParser;
+import com.example.dynamicmeta.data.SchemaCache;
+import com.example.dynamicmeta.data.SourceNotFoundException;
+import com.example.dynamicmeta.data.SourceSchema;
+
+/**
+ * Checks a dashboard spec. {@link #validateStructure(DashboardSpec)} checks
+ * the shape: which fields a widget of each type must and must not have, and
+ * simple bounds. {@link #validate(DashboardSpec)} runs that first and, when
+ * the shape is fine, checks every widget's query against the cached schema by
+ * turning it into the same parameter map the data endpoints receive and
+ * running the real parsers, so a valid spec is exactly a query the data API
+ * accepts. Both collect every problem instead of stopping at the first, so
+ * the messages can be sent back to the LLM. Widget text never reaches SQL:
+ * it only flows through these parameter maps and parsers.
+ */
+public final class DashboardSpecValidator {
+
+    private static final int MAX_TITLE_LENGTH = 120;
+    private static final int MAX_WIDGETS = 8;
+    private static final Pattern ID_PATTERN = Pattern.compile("[a-z0-9_-]{1,32}");
+    /**
+     * Filter keys must carry an operator prefix, so a spec can never slip a
+     * reserved parameter such as limit, group or fields in through filters.
+     */
+    private static final Pattern FILTER_KEY_PATTERN =
+            Pattern.compile("(eq|neq|gt|gte|lt|lte|contains|isnull)\\.[^.\\s]+");
+    private static final int MAX_METRIC_OUTPUTS = 5;
+    private static final int MAX_FIELDS = 12;
+    private static final int MAX_LIMIT = 100;
+    private static final int MAX_FILTERS = 10;
+
+    private final SchemaCache schemaCache;
+    private final QueryParameterParser queryParameterParser;
+    private final AggregateParameterParser aggregateParameterParser;
+
+    /**
+     * Creates a validator that checks widget queries against the schemas
+     * cached for the data API, with the same page-size bounds the endpoints
+     * enforce.
+     */
+    public DashboardSpecValidator(SchemaCache schemaCache,
+                                  QueryParameterParser queryParameterParser) {
+        this.schemaCache = Objects.requireNonNull(schemaCache, "schemaCache");
+        this.queryParameterParser =
+                Objects.requireNonNull(queryParameterParser, "queryParameterParser");
+        this.aggregateParameterParser = new AggregateParameterParser(queryParameterParser);
+    }
+
+    /** Validates a spec's structure and returns every problem found. */
+    public static DashboardValidationResult validateStructure(DashboardSpec spec) {
+        if (spec == null) {
+            return new DashboardValidationResult(List.of("spec is missing"));
+        }
+        List<String> errors = new ArrayList<>();
+        validateTitle(spec.title(), errors);
+        List<DashboardWidget> widgets = spec.widgets();
+        if (widgets.isEmpty()) {
+            errors.add("spec must have at least one widget");
+        } else if (widgets.size() > MAX_WIDGETS) {
+            errors.add("spec must have at most " + MAX_WIDGETS + " widgets, found " + widgets.size());
+        }
+        Set<String> seenIds = new HashSet<>();
+        for (int i = 0; i < widgets.size(); i++) {
+            DashboardWidget widget = widgets.get(i);
+            String prefix = prefix(widget, i);
+            validateId(widget, prefix, seenIds, errors);
+            validateWidget(widget, prefix, errors);
+        }
+        return new DashboardValidationResult(errors);
+    }
+
+    /**
+     * Validates the structure first; only a structurally valid spec has its
+     * widget queries checked against the schema. Every problem is reported
+     * at once, prefixed with the widget id so the messages can be mapped back.
+     */
+    public DashboardValidationResult validate(DashboardSpec spec) {
+        DashboardValidationResult structure = validateStructure(spec);
+        if (!structure.isValid()) {
+            return structure;
+        }
+        List<DashboardWidget> widgets = spec.widgets();
+        List<String> errors = new ArrayList<>();
+        for (int i = 0; i < widgets.size(); i++) {
+            DashboardWidget widget = widgets.get(i);
+            String prefix = prefix(widget, i);
+            if (DashboardWidget.TYPE_TABLE.equals(widget.type())) {
+                validateTableQuery(widget, prefix, errors);
+            } else {
+                validateAggregateQuery(widget, prefix, errors);
+            }
+        }
+        return new DashboardValidationResult(errors);
+    }
+
+    private void validateAggregateQuery(DashboardWidget widget, String prefix,
+                                        List<String> errors) {
+        ResolvedEntity resolved = resolveEntity(widget, prefix, errors);
+        if (resolved == null) {
+            return;
+        }
+        AggregateSpec spec;
+        try {
+            spec = aggregateParameterParser.parse(resolved.entity(),
+                    WidgetQueryParameters.toParameters(widget));
+        } catch (IllegalArgumentException exception) {
+            errors.add(prefix + ": " + exception.getMessage());
+            return;
+        }
+        List<String> groupNames = spec.groupBy().stream()
+                .map(AggregateSpec.Group::outputName).toList();
+        List<String> metricNames;
+        try {
+            metricNames = metricNames(resolved, spec);
+        } catch (IllegalArgumentException exception) {
+            errors.add(prefix + ": " + exception.getMessage());
+            return;
+        }
+        checkOutputName("x", widget.x(), groupNames, prefix, errors);
+        for (String y : widget.y()) {
+            checkOutputName("y", y, metricNames, prefix, errors);
+        }
+    }
+
+    private void validateTableQuery(DashboardWidget widget, String prefix,
+                                    List<String> errors) {
+        ResolvedEntity resolved = resolveEntity(widget, prefix, errors);
+        if (resolved == null) {
+            return;
+        }
+        try {
+            queryParameterParser.parse(resolved.entity(),
+                    WidgetQueryParameters.toParameters(widget));
+        } catch (IllegalArgumentException exception) {
+            errors.add(prefix + ": " + exception.getMessage());
+        }
+    }
+
+    /**
+     * Resolves the widget's {@code source:entity} to the cached schema and
+     * entity, reporting {@code unknown entity <entity>} for an unknown source
+     * or entity, exactly like the data endpoints answer. Returns null after
+     * reporting.
+     */
+    private ResolvedEntity resolveEntity(DashboardWidget widget, String prefix,
+                                         List<String> errors) {
+        String entity = widget.entity();
+        if (entity == null || entity.isBlank()) {
+            errors.add(prefix + ": entity is required");
+            return null;
+        }
+        int colon = entity.indexOf(':');
+        if (colon <= 0) {
+            errors.add(prefix + ": entity must be 'source:entity', found '" + entity + "'");
+            return null;
+        }
+        try {
+            SourceSchema schema = schemaCache.get(entity.substring(0, colon));
+            return new ResolvedEntity(schema, schema.entity(entity.substring(colon + 1)));
+        } catch (SourceNotFoundException | EntityNotFoundException exception) {
+            errors.add(prefix + ": unknown entity " + entity);
+            return null;
+        }
+    }
+
+    /**
+     * The metric output names the aggregate endpoint would return, resolved
+     * by the real {@link AggregateBuilder}. The statement is built first —
+     * the same pure path {@link com.example.dynamicmeta.data.DataQueryService}
+     * runs for the aggregate endpoint — so groups, metrics and the sort name
+     * are validated exactly as the data API validates them.
+     */
+    private static List<String> metricNames(ResolvedEntity resolved, AggregateSpec spec) {
+        DatabaseType databaseType = DatabaseType.fromId(resolved.schema().databaseType());
+        if (databaseType == null) {
+            throw new IllegalArgumentException(
+                    "Unsupported database type: " + resolved.schema().databaseType());
+        }
+        AggregateBuilder builder = new AggregateBuilder(databaseType,
+                resolved.schema().catalog(), resolved.schema().schema());
+        builder.aggregate(resolved.entity(), spec);
+        return builder.metricAliases(resolved.entity(), spec);
+    }
+
+    /**
+     * Reports a chart output name that is not one of the query's own output
+     * names (matched ignoring case, like the parsers match columns), listing
+     * the allowed names. An absent name is not a query problem.
+     */
+    private static void checkOutputName(String kind, String requested, List<String> allowed,
+                                        String prefix, List<String> errors) {
+        if (requested == null || requested.isBlank()) {
+            return;
+        }
+        boolean known = allowed.stream().anyMatch(requested::equalsIgnoreCase);
+        if (!known) {
+            errors.add(prefix + ": unknown " + kind + " name '" + requested
+                    + "'; allowed names: " + allowedNames(allowed));
+        }
+    }
+
+    private static String allowedNames(List<String> names) {
+        return names.isEmpty() ? "none" : String.join(", ", names);
+    }
+
+    /** One widget's resolved entity together with the schema it came from. */
+    private record ResolvedEntity(SourceSchema schema, EntityModel entity) {
+    }
+
+    private static void validateTitle(String title, List<String> errors) {
+        if (title == null || title.isBlank()) {
+            errors.add("spec: title is required");
+        } else if (title.length() > MAX_TITLE_LENGTH) {
+            errors.add("spec: title must be at most " + MAX_TITLE_LENGTH + " characters, found " + title.length());
+        }
+    }
+
+    private static String prefix(DashboardWidget widget, int index) {
+        if (widget.id() != null && ID_PATTERN.matcher(widget.id()).matches()) {
+            return widget.id();
+        }
+        return "widget " + (index + 1);
+    }
+
+    private static void validateId(DashboardWidget widget, String prefix, Set<String> seenIds,
+            List<String> errors) {
+        String id = widget.id();
+        if (id == null || id.isBlank()) {
+            errors.add(prefix + ": id is required");
+            return;
+        }
+        if (!ID_PATTERN.matcher(id).matches()) {
+            errors.add(prefix + ": id must match [a-z0-9_-]{1,32}, found '" + id + "'");
+            return;
+        }
+        if (!seenIds.add(id)) {
+            errors.add(prefix + ": id '" + id + "' is used more than once");
+        }
+    }
+
+    private static void validateWidget(DashboardWidget widget, String prefix, List<String> errors) {
+        validateType(widget.type(), prefix, errors);
+        validateWidgetTitle(widget.title(), prefix, errors);
+        validateFormat(widget.format(), prefix, errors);
+        validateLimit(widget.limit(), prefix, errors);
+        if (widget.filters().size() > MAX_FILTERS) {
+            errors.add(prefix + ": at most " + MAX_FILTERS + " filters are allowed, found "
+                    + widget.filters().size());
+        }
+        for (String key : widget.filters().keySet()) {
+            if (key == null || !FILTER_KEY_PATTERN.matcher(key).matches()) {
+                errors.add(prefix + ": filter '" + key + "' must be operator.column, for example"
+                        + " eq.status or gte.created_at (operators: eq, neq, gt, gte, lt, lte,"
+                        + " contains, isnull)");
+            }
+        }
+        switch (widget.type() == null ? "" : widget.type()) {
+            case DashboardWidget.TYPE_KPI -> validateKpi(widget, prefix, errors);
+            case DashboardWidget.TYPE_BAR_CHART -> validateBarChart(widget, prefix, errors);
+            case DashboardWidget.TYPE_LINE_CHART -> validateLineChart(widget, prefix, errors);
+            case DashboardWidget.TYPE_TABLE -> validateTable(widget, prefix, errors);
+            default -> {
+                // Unknown type already reported; nothing else to check.
+            }
+        }
+    }
+
+    private static void validateType(String type, String prefix, List<String> errors) {
+        boolean known = DashboardWidget.TYPE_KPI.equals(type)
+                || DashboardWidget.TYPE_BAR_CHART.equals(type)
+                || DashboardWidget.TYPE_LINE_CHART.equals(type)
+                || DashboardWidget.TYPE_TABLE.equals(type);
+        if (!known) {
+            errors.add(prefix + ": type must be one of " + DashboardWidget.TYPE_KPI + ", "
+                    + DashboardWidget.TYPE_BAR_CHART + ", " + DashboardWidget.TYPE_LINE_CHART + ", "
+                    + DashboardWidget.TYPE_TABLE + ", found '" + type + "'");
+        }
+    }
+
+    private static void validateWidgetTitle(String title, String prefix, List<String> errors) {
+        if (title == null || title.isBlank()) {
+            errors.add(prefix + ": title is required");
+        } else if (title.length() > MAX_TITLE_LENGTH) {
+            errors.add(prefix + ": title must be at most " + MAX_TITLE_LENGTH + " characters, found "
+                    + title.length());
+        }
+    }
+
+    private static void validateFormat(String format, String prefix, List<String> errors) {
+        if (format == null) {
+            return;
+        }
+        boolean known = DashboardWidget.FORMAT_NUMBER.equals(format)
+                || DashboardWidget.FORMAT_CURRENCY.equals(format)
+                || DashboardWidget.FORMAT_PERCENT.equals(format);
+        if (!known) {
+            errors.add(prefix + ": format must be one of " + DashboardWidget.FORMAT_NUMBER + ", "
+                    + DashboardWidget.FORMAT_CURRENCY + ", " + DashboardWidget.FORMAT_PERCENT
+                    + ", found '" + format + "'");
+        }
+    }
+
+    private static void validateLimit(Integer limit, String prefix, List<String> errors) {
+        if (limit != null && (limit < 1 || limit > MAX_LIMIT)) {
+            errors.add(prefix + ": limit must be between 1 and " + MAX_LIMIT + ", found " + limit);
+        }
+    }
+
+    private static void validateKpi(DashboardWidget widget, String prefix, List<String> errors) {
+        if (widget.metrics().isEmpty()) {
+            errors.add(prefix + ": kpi needs at least one metric");
+        }
+        if (!widget.fields().isEmpty()) {
+            errors.add(prefix + ": kpi must not have fields");
+        }
+        if (widget.y().size() != 1) {
+            errors.add(prefix + ": kpi must have exactly one y name, found " + widget.y().size());
+        }
+    }
+
+    private static void validateBarChart(DashboardWidget widget, String prefix, List<String> errors) {
+        validateChart(widget, prefix, errors);
+        if (widget.y().size() != 1) {
+            errors.add(prefix + ": bar-chart must have exactly one y name, found " + widget.y().size());
+        }
+    }
+
+    private static void validateLineChart(DashboardWidget widget, String prefix, List<String> errors) {
+        validateChart(widget, prefix, errors);
+        if (widget.y().isEmpty() || widget.y().size() > MAX_METRIC_OUTPUTS) {
+            errors.add(prefix + ": line-chart must have between 1 and " + MAX_METRIC_OUTPUTS
+                    + " y names, found " + widget.y().size());
+        }
+    }
+
+    private static void validateChart(DashboardWidget widget, String prefix, List<String> errors) {
+        if (widget.groupBy().isEmpty()) {
+            errors.add(prefix + ": " + widget.type() + " needs at least one groupBy");
+        }
+        if (widget.metrics().isEmpty()) {
+            errors.add(prefix + ": " + widget.type() + " needs at least one metric");
+        }
+        if (widget.x() == null || widget.x().isBlank()) {
+            errors.add(prefix + ": " + widget.type() + " needs an x name");
+        }
+    }
+
+    private static void validateTable(DashboardWidget widget, String prefix, List<String> errors) {
+        if (!widget.metrics().isEmpty()) {
+            errors.add(prefix + ": table must not have metrics");
+        }
+        if (!widget.groupBy().isEmpty()) {
+            errors.add(prefix + ": table must not have groupBy");
+        }
+        if (widget.fields().isEmpty() || widget.fields().size() > MAX_FIELDS) {
+            errors.add(prefix + ": table must have between 1 and " + MAX_FIELDS
+                    + " fields, found " + widget.fields().size());
+        }
+    }
+}

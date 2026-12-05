@@ -1,0 +1,306 @@
+/**
+ * DB-008: controller for the Ask screen — a question in, a dashboard out.
+ *
+ * The user types (or speaks) a question and presses Generate; the screen
+ * calls generateDashboard and the API answers with a validated spec or a
+ * list of validation errors. The LLM never returns numbers: on success the
+ * screen renders the spec's title and a responsive grid of widget cards
+ * (render.ts), then loads every widget's own query in parallel through the
+ * normal read-only data API — set data-ds-status loading, GET widgetUrl,
+ * write data-bound-rows as the JSON of widgetRows and flip the status to
+ * ready or empty. A widget that fails keeps its failure to itself
+ * (data-ds-status=error, data-ds-error), exactly like the data screen's
+ * table; only generation failures use the screen banner above the grid.
+ *
+ * The last five successful questions are remembered in memory only (no
+ * storage) and offered back as quick-pick buttons under the input; clicking
+ * one refills the input and generates again. The microphone button comes
+ * from speech.ts and is hidden when the runtime has no speech recognition.
+ *
+ * Like every screen, startAsk returns a pending() accessor that resolves
+ * once all screen work started so far has finished.
+ */
+
+import { ApiError, type ApiClient } from "../api/client.js";
+import type {
+  DashboardResult,
+  DashboardSpec,
+  DashboardWidget,
+} from "../api/types.js";
+import { createWidgetCard } from "./render.js";
+import {
+  widgetRows,
+  widgetUrl,
+  type WidgetQueryResponse,
+} from "./spec.js";
+import { createMicButton } from "./speech.js";
+
+/** ui-input keeps its current value on the element; the screen reads it there. */
+interface ValueElement extends HTMLElement {
+  value: string;
+}
+
+/**
+ * The last five questions that produced a dashboard, newest first, kept in
+ * module state so they survive navigating away and back (but not a reload —
+ * that is what "in memory, not storage" means here).
+ */
+let recentQuestions: string[] = [];
+
+/** The generic message when a widget query fails without a server message. */
+function widgetErrorMessage(error: unknown): string {
+  return error instanceof ApiError
+    ? error.message
+    : "Request failed — check that the API is reachable.";
+}
+
+/**
+ * Builds the Ask screen inside container, generating through client.
+ * Returns a function resolving once all screen work started so far
+ * (generates and widget loads) has finished.
+ */
+export function startAsk(
+  container: HTMLElement,
+  client: ApiClient,
+): () => Promise<void> {
+  const header = document.createElement("ui-card");
+  header.setAttribute("title", "Ask");
+  header.setAttribute(
+    "description",
+    "Ask a question about the data; the answer is a validated dashboard spec, and every widget runs its own read-only query.",
+  );
+
+  const ask = document.createElement("ui-card");
+  ask.setAttribute("title", "Question");
+
+  const questionInput = document.createElement("ui-input") as ValueElement;
+  questionInput.setAttribute("label", "Ask a question");
+  questionInput.setAttribute("placeholder", "For example: revenue by month…");
+  questionInput.setAttribute("data-input", "question");
+
+  const generateButton = document.createElement("ui-button");
+  generateButton.setAttribute("label", "Generate");
+  generateButton.setAttribute("data-action", "generate");
+  generateButton.addEventListener("click", () => {
+    void begin(generate);
+  });
+
+  const status = document.createElement("ui-text");
+  status.setAttribute("data-info", "status");
+  status.setAttribute("content", "");
+
+  const quickPicks = document.createElement("div");
+  quickPicks.className = "quick-questions";
+  quickPicks.hidden = true;
+
+  const micButton = createMicButton((transcript) => {
+    questionInput.value = transcript.trim();
+    void begin(generate);
+  });
+
+  const askRow = document.createElement("div");
+  askRow.className = "ask-controls";
+  askRow.appendChild(questionInput);
+  askRow.appendChild(generateButton);
+  askRow.appendChild(micButton);
+  ask.appendChild(askRow);
+  ask.appendChild(quickPicks);
+  ask.appendChild(status);
+
+  // Enter in the question box generates, like clicking the button.
+  questionInput.addEventListener("submit", () => {
+    void begin(generate);
+  });
+
+  const errorArea = document.createElement("div");
+  errorArea.className = "screen-error";
+  errorArea.setAttribute("role", "alert");
+  errorArea.hidden = true;
+
+  const results = document.createElement("div");
+  results.className = "dashboard-results";
+
+  container.replaceChildren(header, ask, errorArea, results);
+  renderQuickPicks();
+
+  /** The widgets currently on screen, in render order. */
+  let dashboard: { widget: DashboardWidget; card: HTMLElement }[] = [];
+
+  /** Screen work in flight (generates, widget loads); the queue drains to zero. */
+  let inFlight = 0;
+  /** Resolves when the in-flight queue drains; replaced whenever work starts. */
+  let drained: Promise<void> = Promise.resolve();
+  let markDrained: () => void = () => {};
+
+  function begin(work: () => Promise<void>): void {
+    inFlight += 1;
+    if (inFlight === 1) {
+      drained = new Promise<void>((resolve) => {
+        markDrained = resolve;
+      });
+    }
+    // generate and loadWidget both catch everything, so work() never rejects.
+    void work().finally(() => {
+      inFlight -= 1;
+      if (inFlight === 0) {
+        markDrained();
+      }
+    });
+  }
+
+  function showError(message: string): void {
+    errorArea.textContent = message;
+    errorArea.hidden = false;
+  }
+
+  function clearError(): void {
+    errorArea.textContent = "";
+    errorArea.hidden = true;
+  }
+
+  function showStatus(message: string): void {
+    status.setAttribute("content", message);
+  }
+
+  function clearStatus(): void {
+    status.setAttribute("content", "");
+  }
+
+  /** Clears the results area down to an empty grid. */
+  function clearDashboard(): void {
+    dashboard = [];
+    results.replaceChildren(gridElement([]));
+  }
+
+  /** Rebuilds the quick-pick row from the remembered questions. */
+  function renderQuickPicks(): void {
+    quickPicks.replaceChildren(
+      ...recentQuestions.map((question) => {
+        const pick = document.createElement("ui-button");
+        pick.setAttribute("label", question);
+        pick.setAttribute("variant", "secondary");
+        pick.setAttribute("data-action", "quick-question");
+        pick.addEventListener("click", () => {
+          questionInput.value = question;
+          void begin(generate);
+        });
+        return pick;
+      }),
+    );
+    quickPicks.hidden = recentQuestions.length === 0;
+  }
+
+  /** Adds a successful question to the recents, newest first, at most five. */
+  function rememberQuestion(question: string): void {
+    recentQuestions = [
+      question,
+      ...recentQuestions.filter((entry) => entry !== question),
+    ].slice(0, 5);
+    renderQuickPicks();
+  }
+
+  /** The responsive grid: kpis in a row first, then charts and tables. */
+  function gridElement(cards: HTMLElement[]): HTMLElement {
+    const grid = document.createElement("div");
+    grid.className = "dashboard-grid";
+    const kpiRow = document.createElement("div");
+    kpiRow.className = "dashboard-row";
+    const rest: HTMLElement[] = [];
+    for (const card of cards) {
+      if (card.querySelector("ui-kpi") !== null) {
+        kpiRow.appendChild(card);
+      } else {
+        rest.push(card);
+      }
+    }
+    if (kpiRow.childNodes.length > 0) {
+      grid.appendChild(kpiRow);
+    }
+    grid.append(...rest);
+    return grid;
+  }
+
+  /** One widget's own query, through the normal read-only data API. */
+  async function loadWidget(
+    widget: DashboardWidget,
+    card: HTMLElement,
+  ): Promise<void> {
+    const element = card.querySelector<HTMLElement>("[data-widget]");
+    if (element === null) {
+      return;
+    }
+    element.setAttribute("data-ds-status", "loading");
+    element.removeAttribute("data-ds-error");
+    try {
+      const response = await client.getJson<WidgetQueryResponse>(
+        widgetUrl(widget),
+      );
+      const rows = widgetRows(widget, response);
+      element.setAttribute("data-bound-rows", JSON.stringify(rows));
+      element.setAttribute(
+        "data-ds-status",
+        rows.length === 0 ? "empty" : "ready",
+      );
+    } catch (error) {
+      // A failed widget query stays on that widget, not in the banner.
+      element.setAttribute("data-ds-status", "error");
+      element.setAttribute("data-ds-error", widgetErrorMessage(error));
+    }
+  }
+
+  /** Renders the spec's title and grid, then loads every widget in parallel. */
+  async function renderDashboard(spec: DashboardSpec): Promise<void> {
+    const title = document.createElement("h2");
+    title.className = "dashboard-title";
+    title.textContent = spec.title;
+
+    dashboard = spec.widgets.map((widget) => ({
+      widget,
+      card: createWidgetCard(widget),
+    }));
+    results.replaceChildren(title, gridElement(dashboard.map((entry) => entry.card)));
+    await Promise.all(
+      dashboard.map((entry) => loadWidget(entry.widget, entry.card)),
+    );
+  }
+
+  /** One generate run: status and disabled button, then the outcome. */
+  async function generate(): Promise<void> {
+    const question = questionInput.value.trim();
+    if (question === "") {
+      showError("Type a question first.");
+      clearDashboard();
+      return;
+    }
+    generateButton.setAttribute("disabled", "");
+    showStatus("Building dashboard…");
+    clearError();
+    try {
+      const result: DashboardResult = await client.generateDashboard(question);
+      if (result.spec === null) {
+        // The LLM could not produce a spec: show the validation errors.
+        showError(
+          result.errors.length > 0
+            ? result.errors.join("; ")
+            : "No valid dashboard could be generated for that question.",
+        );
+        clearDashboard();
+        return;
+      }
+      rememberQuestion(question);
+      await renderDashboard(result.spec);
+    } catch (error) {
+      showError(
+        error instanceof ApiError
+          ? error.message
+          : "Request failed — check that the API is reachable.",
+      );
+      clearDashboard();
+    } finally {
+      generateButton.removeAttribute("disabled");
+      clearStatus();
+    }
+  }
+
+  return () => drained;
+}

@@ -2,22 +2,25 @@
  * Hash router for the console.
  *
  * parseRoute is pure string handling and testable without a DOM; start wires
- * hashchange events to the screen renderers below. The relationships, links,
- * labels, data and drift screens are real (CN-004, CN-005, CN-006, CN-007,
- * CN-008) and own their container through their start functions; a route with
- * no screen yet falls through to the placeholder card at the end.
+ * hashchange events to the screen renderers below. The ask, relationships,
+ * links, labels, data and drift screens are real (DB-008, CN-004, CN-005,
+ * CN-006, CN-007, CN-008) and own their container through their start
+ * functions; a route with no screen yet falls through to the placeholder
+ * card at the end.
  */
 
 import { createClient, type ApiClient } from "./api/client.js";
+import { startAsk } from "./dashboard/screen.js";
 import { startData } from "./data/screen.js";
 import { startDrift } from "./drift/screen.js";
 import { startLabels } from "./labels/screen.js";
 import { startLinks } from "./links/screen.js";
 import { startRelationships } from "./relationships/screen.js";
 
-export type Route = "relationships" | "links" | "labels" | "data" | "drift";
+export type Route = "ask" | "relationships" | "links" | "labels" | "data" | "drift";
 
 export const ROUTES: readonly Route[] = [
+  "ask",
   "relationships",
   "links",
   "labels",
@@ -28,6 +31,7 @@ export const ROUTES: readonly Route[] = [
 const DEFAULT_ROUTE: Route = "relationships";
 
 const SCREEN_TITLES: Record<Route, string> = {
+  ask: "Ask",
   relationships: "Relationships",
   links: "Links",
   labels: "Labels",
@@ -36,6 +40,7 @@ const SCREEN_TITLES: Record<Route, string> = {
 };
 
 const SCREEN_DESCRIPTIONS: Record<Route, string> = {
+  ask: "Ask a question and get a dashboard of live widgets.",
   relationships: "Review and confirm proposed entity relationships.",
   links: "Manage manual links between entities.",
   labels: "Edit entity and field labels.",
@@ -59,6 +64,12 @@ export function renderScreen(
   route: Route,
   client: ApiClient = createClient(),
 ): void {
+  if (route === "ask") {
+    // The ask screen (DB-008) generates a dashboard spec on demand and loads
+    // every widget's own query in parallel, on its own like the others.
+    void startAsk(container, client);
+    return;
+  }
   if (route === "relationships") {
     // The screen fetches on its own; the returned settle function is for
     // tests, and screen failures are reported in the screen's error area.

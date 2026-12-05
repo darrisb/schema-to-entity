@@ -27,10 +27,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * DA-008/GR-008: the demo application starts with the read-only data API
- * enabled and two sources configured against the bundled Postgres — the
- * {@code demo} tables in schema {@code public} and the {@code billing}
- * schema — so the combined schema document has cross-source proposals to
- * show. The sources are validated at startup but connect lazily, so this
+ * enabled and the Harbor Supply Co. sources configured: {@code sales} and
+ * {@code operations} in the bundled Postgres and {@code accounting} in MySQL,
+ * so the combined schema document has cross-source proposals to show. The sources are validated at startup but connect lazily, so this
  * context test does not require Postgres to be running.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -120,37 +119,42 @@ class DemoApplicationTests {
     }
 
     @Test
-    void dataApiIsEnabledWithTheDemoSource() {
+    void dataApiIsEnabledWithTheDemoCompanySources() {
         assertThat(properties.isDataApiEnabled()).isTrue();
-        assertThat(properties.getSources()).containsKey("demo");
         assertThat(sourceRegistry.names())
-                .containsExactlyInAnyOrder("demo", "billing");
+                .containsExactlyInAnyOrder("sales", "operations", "accounting");
     }
 
     @Test
-    void graphIsEnabledWithAnOverlayFileAndBothSources() {
+    void graphIsEnabledWithAnOverlayFileAndEverySource() {
         assertThat(properties.isGraphEnabled()).isTrue();
         assertThat(properties.getOverlayFile()).isNotBlank();
-        assertThat(properties.getSources()).containsKey("billing");
-        assertThat(properties.getSources().get("billing").getSchema())
-                .isEqualTo("billing");
-        assertThat(sourceRegistry.names()).contains("demo", "billing");
+        assertThat(properties.getSources().get("sales").getSchema()).isEqualTo("sales");
+        assertThat(properties.getSources().get("operations").getSchema())
+                .isEqualTo("operations");
+        // MySQL: the schema names the database, and TLS is on for the
+        // read-only account's default login method.
+        assertThat(properties.getSources().get("accounting").getSchema())
+                .isEqualTo("accounting");
+        assertThat(properties.getSources().get("accounting").getSsl()).isTrue();
     }
 
     @Test
-    void demoSourceIsConfiguredFromEnvironmentPlaceholders() throws IOException {
+    void sourcesAreConfiguredFromEnvironmentPlaceholders() throws IOException {
         String yaml = Files.readString(
                 Path.of("src/main/resources/application.yml"));
 
-        assertThat(yaml).contains("password: ${DEMO_DB_PASSWORD:");
-        assertThat(yaml).contains("url: ${DEMO_DB_URL:");
+        for (String prefix : new String[] {"SALES", "OPERATIONS", "ACCOUNTING"}) {
+            assertThat(yaml).contains("url: ${" + prefix + "_DB_URL:");
+            assertThat(yaml).contains("password: ${" + prefix + "_DB_PASSWORD:");
+        }
 
-        SchemaToEntityProperties.SourceProperties demo =
-                properties.getSources().get("demo");
-        assertThat(demo.getUrl()).isNotBlank();
-        assertThat(demo.getUsername()).isNotBlank();
-        assertThat(demo.getPassword()).isNotBlank();
-        assertThat(demo.getSchema()).isNotBlank();
+        SchemaToEntityProperties.SourceProperties sales =
+                properties.getSources().get("sales");
+        assertThat(sales.getUrl()).isNotBlank();
+        assertThat(sales.getUsername()).isNotBlank();
+        assertThat(sales.getPassword()).isNotBlank();
+        assertThat(sales.getSchema()).isNotBlank();
     }
 
     @Test

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Proposes cross-source relationships from column and entity names alone.
@@ -76,7 +77,23 @@ public final class CrossSourceInference {
      *         candidate column, highest confidence first, ties by id
      */
     public static List<GraphRelationship> propose(List<GraphEntity> entities) {
+        return propose(entities, Set.of());
+    }
+
+    /**
+     * Like {@link #propose(List)}, but skips every column whose id is in
+     * {@code linkedColumnIds}: a column that already has a declared or
+     * view-inferred relationship inside its own source already knows its
+     * target, and a cross-source guess for it would only be noise.
+     *
+     * @param entities        every entity of the document, across all sources
+     * @param linkedColumnIds ids of columns that already have a relationship
+     * @return proposals for the remaining candidate columns
+     */
+    public static List<GraphRelationship> propose(List<GraphEntity> entities,
+                                                  Set<String> linkedColumnIds) {
         Objects.requireNonNull(entities, "entities");
+        Objects.requireNonNull(linkedColumnIds, "linkedColumnIds");
         Map<String, List<GraphEntity>> bySource = new LinkedHashMap<>();
         for (GraphEntity entity : entities) {
             bySource.computeIfAbsent(sourceKey(entity.source()), key -> new ArrayList<>())
@@ -86,6 +103,9 @@ public final class CrossSourceInference {
         List<GraphRelationship> proposals = new ArrayList<>();
         for (GraphEntity entity : entities) {
             for (GraphColumn column : entity.columns()) {
+                if (linkedColumnIds.contains(column.id())) {
+                    continue;
+                }
                 String stem = candidateStem(entity, column);
                 if (stem != null) {
                     proposals.addAll(proposeFromColumn(entity.source(), column, stem, bySource));
