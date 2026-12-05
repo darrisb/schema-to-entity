@@ -175,7 +175,7 @@ public final class AggregateBuilder {
                 String reference = join.alias() + "." + sql.quote(target);
                 groups.add(new GroupTerm(bucket == null ? reference
                                 : DateBucketSql.expression(databaseType, reference, bucket),
-                        lower(join.baseColumn()) + "_" + lower(target)
+                        join.baseColumn() + "_" + lower(target)
                                 + (bucket == null ? "" : "_" + lower(bucket.name())),
                         bucket));
             } else {
