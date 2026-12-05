@@ -118,8 +118,18 @@ public class SchemaToEntityProperties {
      * {@code ${LLM_API_KEY}}; never commit literal keys.
      */
     private String dashboardLlmApiKey;
-    /** How long a single chat completions request may take. */
-    private Duration dashboardLlmTimeout = Duration.ofSeconds(120);
+    /**
+     * How long a single chat completions request may take. Local models that
+     * reason before answering can need several minutes for a large question.
+     */
+    private Duration dashboardLlmTimeout = Duration.ofSeconds(300);
+    /**
+     * Asks the server to skip the model's thinking phase by sending
+     * {@code chat_template_kwargs: {enable_thinking: false}} (honoured by
+     * llama.cpp and vLLM with Qwen-style templates). Much faster for local
+     * reasoning models; leave off for servers that reject unknown fields.
+     */
+    private boolean dashboardLlmDisableThinking;
 
     public boolean isEnabled() {
         return enabled;
@@ -355,6 +365,14 @@ public class SchemaToEntityProperties {
 
     public void setDashboardLlmTimeout(Duration dashboardLlmTimeout) {
         this.dashboardLlmTimeout = dashboardLlmTimeout;
+    }
+
+    public boolean isDashboardLlmDisableThinking() {
+        return dashboardLlmDisableThinking;
+    }
+
+    public void setDashboardLlmDisableThinking(boolean dashboardLlmDisableThinking) {
+        this.dashboardLlmDisableThinking = dashboardLlmDisableThinking;
     }
 
     public void setDataAllowedOrigins(List<String> dataAllowedOrigins) {

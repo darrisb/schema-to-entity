@@ -60,6 +60,10 @@ schema-to-entity:
   dashboard-llm-model: ${DASHBOARD_LLM_MODEL:}
   # Only ever read from the environment; no key value is stored in this file.
   dashboard-llm-api-key: ${DASHBOARD_LLM_API_KEY:}
+  # Local reasoning models can take minutes on a large question; turning
+  # thinking off (llama.cpp/vLLM with Qwen-style templates) is much faster.
+  dashboard-llm-timeout: ${DASHBOARD_LLM_TIMEOUT:300s}
+  dashboard-llm-disable-thinking: ${DASHBOARD_LLM_DISABLE_THINKING:false}
   # JSON file keeping the graph's overlay edits — labels, relationship
   # decisions, manual relationships. The only file the starter writes
   # itself; rediscovery never wipes it. A local file, so it is not shared

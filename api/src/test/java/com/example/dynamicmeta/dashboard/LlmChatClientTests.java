@@ -41,9 +41,14 @@ class LlmChatClientTests {
     private MockRestServiceServer server;
 
     private LlmChatClient client(String model, String apiKey) {
+        return client(model, apiKey, false);
+    }
+
+    private LlmChatClient client(String model, String apiKey, boolean disableThinking) {
         SchemaToEntityProperties properties = new SchemaToEntityProperties();
         properties.setDashboardLlmModel(model);
         properties.setDashboardLlmApiKey(apiKey);
+        properties.setDashboardLlmDisableThinking(disableThinking);
         RestClient.Builder builder = RestClient.builder();
         this.server = MockRestServiceServer.bindTo(builder).build();
         return new LlmChatClient(builder.build(), properties);
@@ -129,5 +134,41 @@ class LlmChatClientTests {
                 .isInstanceOf(LlmChatException.class)
                 .hasMessageContaining("no assistant content");
         server.verify();
+    }
+
+    @Test
+    void disableThinkingSendsChatTemplateKwargs() {
+        LlmChatClient client = client("", "", true);
+        server.expect(requestTo("/chat/completions"))
+                .andExpect(jsonPath("$.chat_template_kwargs.enable_thinking").value(false))
+                .andRespond(withSuccess(RESPONSE_JSON, MediaType.APPLICATION_JSON));
+
+        assertThat(client.complete(MESSAGES)).isEqualTo(CONTENT);
+        server.verify();
+    }
+
+    @Test
+    void thinkingIsLeftAloneByDefault() {
+        LlmChatClient client = client("", "");
+        server.expect(requestTo("/chat/completions"))
+                .andExpect(jsonPath("$.chat_template_kwargs").doesNotExist())
+                .andRespond(withSuccess(RESPONSE_JSON, MediaType.APPLICATION_JSON));
+
+        client.complete(MESSAGES);
+        server.verify();
+    }
+
+    @Test
+    void readTimeoutExplainsWhatHappened() {
+        LlmChatClient client = client("", "");
+        server.expect(requestTo("/chat/completions"))
+                .andRespond(request -> {
+                    throw new java.net.SocketTimeoutException("Read timed out");
+                });
+
+        assertThatThrownBy(() -> client.complete(MESSAGES))
+                .isInstanceOf(LlmChatException.class)
+                .hasMessageContaining("did not answer within 300 seconds")
+                .hasMessageContaining("DASHBOARD_LLM_TIMEOUT");
     }
 }
