@@ -1,19 +1,33 @@
 package com.example.dynamicmeta.data;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
-/** Parses aggregate endpoint parameters against a cached entity schema. */
+/**
+ * Parses aggregate endpoint parameters against a cached entity schema.
+ * <p>
+ * A filter key may name a column of a linked table, written
+ * {@code operator.fk_column->target_column} (for example
+ * {@code neq.order_id->status}). Such keys are taken out of the parameters
+ * before the normal filter parser runs and kept on the spec as unresolved
+ * {@link AggregateSpec.RelatedFilter related filters}; they count toward the
+ * same filter limit as ordinary filters.
+ */
 public final class AggregateParameterParser {
 
     private static final String GROUP = "group";
     private static final String METRIC = "metric";
     private static final String SORT = "sort";
     private static final String RELATION_ARROW = "->";
+    /** Filter operators a related filter key may start with. */
+    private static final Set<String> FILTER_OPERATORS = Set.of(
+            "eq", "neq", "gt", "gte", "lt", "lte", "contains", "isnull");
 
     private final QueryParameterParser filterParser;
 
@@ -29,10 +43,15 @@ public final class AggregateParameterParser {
         List<String> groups = splitCsv(filters.remove(GROUP));
         List<String> metricTokens = splitCsv(filters.remove(METRIC));
         String sortToken = optionalSingle(SORT, filters.remove(SORT));
+        List<AggregateSpec.RelatedFilter> relatedFilters = takeRelatedFilters(entity, filters);
 
         QuerySpec query = filterParser.parse(entity, filters);
         if (!query.fields().isEmpty() || query.offset() != null || !query.sorts().isEmpty()) {
             throw new IllegalArgumentException("Aggregate queries do not support fields or offset");
+        }
+        if (filterCount(query) + relatedFilters.size() > QueryParameterParser.MAX_FILTERS) {
+            throw new IllegalArgumentException("At most " + QueryParameterParser.MAX_FILTERS
+                    + " filters are allowed");
         }
 
         List<AggregateSpec.Group> resolvedGroups = groups.stream()
@@ -44,7 +63,83 @@ public final class AggregateParameterParser {
 
         return new AggregateSpec(resolvedGroups, metrics, query.equals(), query.notEquals(),
                 query.contains(), query.nullChecks(), query.ranges(),
-                parseSort(sortToken, resolvedGroups, metrics), query.limit());
+                parseSort(sortToken, resolvedGroups, metrics), query.limit(), relatedFilters);
+    }
+
+    /**
+     * Takes the filter keys that name a column of a linked table,
+     * {@code operator.fk_column->target_column}, out of the parameters before
+     * the normal filter parser sees them, so a key the row-query parser cannot
+     * know does not fail as an unknown parameter. What is kept is unresolved on
+     * purpose: the link, the target column and the value are checked by the step
+     * that turns the filter into a join or a lookup.
+     */
+    private static List<AggregateSpec.RelatedFilter> takeRelatedFilters(
+            EntityModel entity, Map<String, List<String>> filters) {
+        List<AggregateSpec.RelatedFilter> related = new ArrayList<>();
+        Iterator<Map.Entry<String, List<String>>> entry = filters.entrySet().iterator();
+        while (entry.hasNext()) {
+            Map.Entry<String, List<String>> parameter = entry.next();
+            String key = parameter.getKey();
+            if (key == null || !key.contains(RELATION_ARROW)) {
+                continue;
+            }
+            entry.remove();
+            related.add(parseRelatedFilter(entity, key, parameter.getValue()));
+        }
+        return List.copyOf(related);
+    }
+
+    /**
+     * Splits one related filter key. The operator is the part before the first
+     * {@code .}, the link column the part between it and the arrow, and the
+     * target column the rest. Only the link column is checked against the
+     * entity; the target column belongs to another table and is kept as given.
+     */
+    private static AggregateSpec.RelatedFilter parseRelatedFilter(EntityModel entity, String key,
+                                                                  List<String> values) {
+        int dot = key.indexOf('.');
+        String operator = (dot < 0 ? key : key.substring(0, dot)).toLowerCase(Locale.ROOT);
+        if (!FILTER_OPERATORS.contains(operator)) {
+            throw new IllegalArgumentException("Unknown filter operator '" + operator + "'");
+        }
+        // A known operator never contains an arrow, so the first arrow is the
+        // one that splits the link column from the target column.
+        int arrow = key.indexOf(RELATION_ARROW, dot + 1);
+        if (key.indexOf(RELATION_ARROW, arrow + RELATION_ARROW.length()) >= 0) {
+            throw new IllegalArgumentException("Invalid related filter '" + key
+                    + "': at most one '->' is allowed");
+        }
+        String column = key.substring(dot + 1, arrow);
+        String relatedColumn = key.substring(arrow + RELATION_ARROW.length());
+        if (column.isEmpty() || hasWhitespace(column) || relatedColumn.isEmpty()
+                || hasWhitespace(relatedColumn)) {
+            throw new IllegalArgumentException("Invalid related filter '" + key + "'");
+        }
+        return new AggregateSpec.RelatedFilter(operator, resolveColumn(entity, column).name(),
+                relatedColumn, singleValue(key, values));
+    }
+
+    /** Filters the normal parser accepted, across all its kinds. */
+    private static int filterCount(QuerySpec query) {
+        return query.equals().size() + query.notEquals().size() + query.contains().size()
+                + query.nullChecks().size() + query.ranges().size();
+    }
+
+    /** The one value of a filter parameter, reported the way the row parser does. */
+    private static String singleValue(String key, List<String> values) {
+        if (values == null || values.isEmpty()) {
+            throw new IllegalArgumentException("Query parameter '" + key + "' requires a value");
+        }
+        if (values.size() > 1) {
+            throw new IllegalArgumentException(
+                    "Query parameter '" + key + "' may be given only once");
+        }
+        String value = values.getFirst();
+        if (value == null) {
+            throw new IllegalArgumentException("Query parameter '" + key + "' requires a value");
+        }
+        return value;
     }
 
     /**

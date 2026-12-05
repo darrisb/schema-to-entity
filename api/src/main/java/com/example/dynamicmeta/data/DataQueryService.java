@@ -336,6 +336,7 @@ public final class DataQueryService {
         SourceSchema schema = schemaCache.get(source);
         EntityModel model = schema.entity(entity);
         AggregateSpec spec = aggregateParameterParser.parse(model, parameters);
+        requireNoRelatedFilters(spec);
         List<ResolvedGroup> resolved = resolveRelatedGroups(source, model, spec);
         List<String> groups = spec.groupBy().stream()
                 .map(AggregateSpec.Group::outputName).toList();
@@ -477,6 +478,20 @@ public final class DataQueryService {
             }
         }
         return targets;
+    }
+
+    /**
+     * RF-001: a filter may name a column of a linked table and parses into an
+     * unresolved {@link AggregateSpec.RelatedFilter}, and nothing turns one into
+     * a join or a lookup yet, so the request is refused before a group is
+     * resolved or a statement is built — the same refusal
+     * {@link AggregateBuilder} makes for its own callers.
+     */
+    private static void requireNoRelatedFilters(AggregateSpec spec) {
+        if (!spec.relatedFilters().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Filtering by a related table is not supported yet");
+        }
     }
 
     /**

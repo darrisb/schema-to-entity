@@ -3,6 +3,7 @@ package com.example.dynamicmeta.data;
 import com.example.dynamicmeta.connection.DatabaseType;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +27,16 @@ class AggregateParameterParserTests {
             new ColumnModel("amount", "numeric(12,2)", ColumnCategory.NUMBER, true),
             new ColumnModel("department_id", "bigint", ColumnCategory.NUMBER, true),
             new ColumnModel("order_id", "bigint", ColumnCategory.NUMBER, true)), List.of());
+
+    private static final EntityModel ORDERS = new EntityModel("orders", "table", List.of(
+            new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("status", "varchar(20)", ColumnCategory.TEXT, true),
+            new ColumnModel("note", "text", ColumnCategory.TEXT, true),
+            new ColumnModel("customer_id", "bigint", ColumnCategory.NUMBER, true),
+            new ColumnModel("warehouse_id", "bigint", ColumnCategory.NUMBER, true),
+            new ColumnModel("order_date", "date", ColumnCategory.DATE, true),
+            new ColumnModel("created_at", "timestamp", ColumnCategory.TIMESTAMP, true)),
+            List.of("id"));
 
     private final AggregateParameterParser parser =
             new AggregateParameterParser(new QueryParameterParser(20, 200));
@@ -260,6 +271,153 @@ class AggregateParameterParserTests {
         assertThat(spec.sort().direction()).isEqualTo(QuerySpec.Direction.ASC);
         assertThat(new AggregateBuilder(DatabaseType.POSTGRESQL).aggregate(RELEASES, spec).sql())
                 .endsWith("ORDER BY \"count_release.desc\" ASC LIMIT ?");
+    }
+
+    @Test
+    void relatedFilterKeyKeepsOperatorColumnsAndRawValueUnresolved() {
+        AggregateSpec spec = parser.parse(EXPENSES, Map.of(
+                "metric", List.of("sum:amount"),
+                "neq.order_id->status", List.of("cancelled")));
+
+        assertThat(spec.relatedFilters()).singleElement().satisfies(filter -> {
+            assertThat(filter.operator()).isEqualTo("neq");
+            assertThat(filter.column()).isEqualTo("order_id");
+            assertThat(filter.relatedColumn()).isEqualTo("status");
+            assertThat(filter.rawValue()).isEqualTo("cancelled");
+        });
+        // Taken out of the parameters before the normal filter parser ran, so
+        // nothing of it reached the ordinary filter maps.
+        assertThat(spec.equals()).isEmpty();
+        assertThat(spec.notEquals()).isEmpty();
+        assertThat(spec.ranges()).isEmpty();
+    }
+
+    @Test
+    void relatedFilterResolvesTheBaseColumnAndKeepsTheTargetAsWritten() {
+        AggregateSpec spec = parser.parse(EXPENSES, Map.of(
+                "metric", List.of("count"),
+                "gte.DEPARTMENT_ID->Opened_On", List.of("2025-01-01")));
+
+        assertThat(spec.relatedFilters()).singleElement().satisfies(filter -> {
+            assertThat(filter.operator()).isEqualTo("gte");
+            assertThat(filter.column()).isEqualTo("department_id");
+            assertThat(filter.relatedColumn()).isEqualTo("Opened_On");
+            assertThat(filter.rawValue()).isEqualTo("2025-01-01");
+        });
+    }
+
+    @Test
+    void everyKnownOperatorIsAcceptedForARelatedFilter() {
+        for (String operator : List.of("eq", "neq", "gt", "gte", "lt", "lte", "contains",
+                "isnull")) {
+            AggregateSpec spec = parser.parse(EXPENSES, Map.of(
+                    "metric", List.of("count"),
+                    operator + ".order_id->status", List.of("paid")));
+
+            assertThat(spec.relatedFilters()).singleElement()
+                    .satisfies(filter -> assertThat(filter.operator()).isEqualTo(operator));
+        }
+    }
+
+    @Test
+    void unknownRelatedFilterOperatorIsRejected() {
+        assertThatThrownBy(() -> parseFilter(EXPENSES, "between.order_id->status", "1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Unknown filter operator 'between'");
+        assertThatThrownBy(() -> parseFilter(EXPENSES, "order_id->status", "1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Unknown filter operator 'order_id->status'");
+    }
+
+    @Test
+    void relatedFilterOnlyChecksThatTheBaseColumnExists() {
+        assertThatThrownBy(() -> parseFilter(EXPENSES, "eq.nope->status", "1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown column 'nope'");
+    }
+
+    @Test
+    void doubleArrowAndEmptyOrPaddedNamesAreRejected() {
+        assertThatThrownBy(() -> parseFilter(EXPENSES, "eq.a->b->c", "1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("at most one '->' is allowed");
+        assertThatThrownBy(() -> parseFilter(EXPENSES, "eq.order_id->", "1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid related filter 'eq.order_id->'");
+        assertThatThrownBy(() -> parseFilter(EXPENSES, "eq.->status", "1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid related filter 'eq.->status'");
+        assertThatThrownBy(() -> parseFilter(EXPENSES, "eq.dept id->status", "1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid related filter 'eq.dept id->status'");
+        assertThatThrownBy(() -> parseFilter(EXPENSES, "eq.order_id->dept name", "1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid related filter 'eq.order_id->dept name'");
+    }
+
+    @Test
+    void relatedFilterWithTwoValuesIsRejected() {
+        assertThatThrownBy(() -> parser.parse(EXPENSES, Map.of(
+                "metric", List.of("count"),
+                "neq.order_id->status", List.of("cancelled", "paid"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Query parameter 'neq.order_id->status' may be given only once");
+    }
+
+    @Test
+    void normalFiltersAreUnchangedByRelatedFilterParsing() {
+        AggregateSpec spec = parser.parse(ORDERS, Map.of(
+                "metric", List.of("count"),
+                "eq.status", List.of("paid"),
+                "contains.note", List.of("ri"),
+                "isnull.customer_id", List.of("false"),
+                "gte.order_date", List.of("2025-01-01")));
+
+        assertThat(spec.relatedFilters()).isEmpty();
+        assertThat(spec.equals()).containsExactly(Map.entry("status", "paid"));
+        assertThat(spec.contains()).containsExactly(Map.entry("note", "ri"));
+        assertThat(spec.nullChecks()).containsExactly(Map.entry("customer_id", false));
+        assertThat(spec.ranges()).singleElement().satisfies(range -> {
+            assertThat(range.column()).isEqualTo("order_date");
+            assertThat(range.operator()).isEqualTo(QuerySpec.RangeOperator.GTE);
+        });
+    }
+
+    @Test
+    void filterLimitCountsRelatedFiltersTogetherWithNormalOnes() {
+        Map<String, List<String>> nineNormalFilters = new LinkedHashMap<>();
+        nineNormalFilters.put("eq.id", List.of("1"));
+        nineNormalFilters.put("eq.status", List.of("paid"));
+        nineNormalFilters.put("contains.note", List.of("ri"));
+        nineNormalFilters.put("neq.customer_id", List.of("7"));
+        nineNormalFilters.put("gt.order_date", List.of("2024-01-01"));
+        nineNormalFilters.put("lt.order_date", List.of("2026-01-01"));
+        nineNormalFilters.put("isnull.status", List.of("false"));
+        nineNormalFilters.put("gte.created_at", List.of("2025-01-01T00:00:00"));
+        nineNormalFilters.put("lt.created_at", List.of("2026-01-01T00:00:00"));
+
+        Map<String, List<String>> atTheLimit = new LinkedHashMap<>(nineNormalFilters);
+        atTheLimit.put("eq.warehouse_id->capacity", List.of("12"));
+        assertThat(parser.parse(ORDERS, parameters(atTheLimit)).relatedFilters()).hasSize(1);
+
+        Map<String, List<String>> overTheLimit = new LinkedHashMap<>(atTheLimit);
+        overTheLimit.put("neq.customer_id->region", List.of("West"));
+        assertThatThrownBy(() -> parser.parse(ORDERS, parameters(overTheLimit)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("At most 10 filters are allowed");
+    }
+
+    private AggregateSpec parseFilter(EntityModel entity, String key, String value) {
+        return parser.parse(entity, Map.of(
+                "metric", List.of("count"),
+                key, List.of(value)));
+    }
+
+    private static Map<String, List<String>> parameters(Map<String, List<String>> filters) {
+        Map<String, List<String>> parameters = new LinkedHashMap<>();
+        parameters.put("metric", List.of("count"));
+        parameters.putAll(filters);
+        return parameters;
     }
 
     private AggregateSpec parse(String group) {

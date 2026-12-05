@@ -458,6 +458,22 @@ class AggregateBuilderTests {
                 .hasMessage("cross-source groups are planned by DataQueryService");
     }
 
+    @Test
+    void relatedFiltersAreRefusedUntilSomethingResolvesThem() {
+        AggregateSpec spec = new AggregateSpec(List.of(new AggregateSpec.Group("status", null)),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null,
+                List.of(new AggregateSpec.RelatedFilter("neq", "order_id", "status", "cancelled")));
+        AggregateBuilder builder = new AggregateBuilder(DatabaseType.POSTGRESQL);
+
+        assertThatThrownBy(() -> builder.aggregate(EXPENSES, spec))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Filtering by a related table is not supported yet");
+        assertThatThrownBy(() -> builder.metricAliases(EXPENSES, spec))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Filtering by a related table is not supported yet");
+    }
+
     private static ResolvedGroup sameSourceLink(AggregateSpec.Group group, EntityModel target,
                                                 String key, String column) {
         return new ResolvedGroup(group, "operations", target,

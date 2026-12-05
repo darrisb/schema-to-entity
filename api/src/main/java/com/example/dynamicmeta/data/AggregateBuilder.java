@@ -31,7 +31,9 @@ import java.util.Set;
  * joined expression {@code AS} its output name
  * {@code fk_column_target_column[_bucket]}. A two-argument call resolves no
  * links, so it keeps rejecting related groups; cross-source plans are executed
- * in two steps by {@link DataQueryService} and refused here.
+ * in two steps by {@link DataQueryService} and refused here. A spec carrying a
+ * related filter — one naming a column of a linked table — is refused here as
+ * well, until the step that turns such a filter into a join or a lookup exists.
  */
 public final class AggregateBuilder {
 
@@ -143,6 +145,12 @@ public final class AggregateBuilder {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(resolved, "resolved");
+        if (!spec.relatedFilters().isEmpty()) {
+            // RF-001 parses related filters; turning one into a join or a lookup
+            // comes with the step that resolves it.
+            throw new IllegalArgumentException(
+                    "Filtering by a related table is not supported yet");
+        }
 
         Map<String, Join> joins = new LinkedHashMap<>();
         for (ResolvedGroup plan : resolved) {

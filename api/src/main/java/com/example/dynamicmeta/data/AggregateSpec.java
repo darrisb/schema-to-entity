@@ -17,7 +17,8 @@ public record AggregateSpec(
         Map<String, Boolean> nullChecks,
         List<QuerySpec.RangeFilter> ranges,
         Sort sort,
-        Integer limit) {
+        Integer limit,
+        List<RelatedFilter> relatedFilters) {
 
     public AggregateSpec {
         groupBy = groupBy == null ? List.of() : List.copyOf(groupBy);
@@ -27,6 +28,7 @@ public record AggregateSpec(
         contains = copyOf(contains);
         nullChecks = copyOf(nullChecks);
         ranges = ranges == null ? List.of() : List.copyOf(ranges);
+        relatedFilters = relatedFilters == null ? List.of() : List.copyOf(relatedFilters);
         if (groupBy.size() > 3) {
             throw new IllegalArgumentException("At most 3 group columns are allowed");
         }
@@ -36,6 +38,15 @@ public record AggregateSpec(
         if (limit != null && (limit < 1 || limit > 500)) {
             throw new IllegalArgumentException("Aggregate limit must be between 1 and 500");
         }
+    }
+
+    /** A spec whose filters all read the base entity: {@code relatedFilters} is empty. */
+    public AggregateSpec(List<Group> groupBy, List<Metric> metrics, Map<String, Object> equals,
+                         Map<String, Object> notEquals, Map<String, String> contains,
+                         Map<String, Boolean> nullChecks, List<QuerySpec.RangeFilter> ranges,
+                         Sort sort, Integer limit) {
+        this(groupBy, metrics, equals, notEquals, contains, nullChecks, ranges, sort, limit,
+                List.of());
     }
 
     /**
@@ -73,6 +84,24 @@ public record AggregateSpec(
                 name.append('_').append(bucket.name().toLowerCase(Locale.ROOT));
             }
             return name.toString();
+        }
+    }
+
+    /**
+     * A filter naming a column of a linked table, keyed as
+     * {@code operator.fk_column->target_column}, exactly as it was parsed:
+     * {@code operator} is the lower-cased filter operator, {@code column} the
+     * base entity's discovered spelling of the link column, {@code relatedColumn}
+     * the target column as the caller wrote it — checked against the target
+     * table when the link is resolved — and {@code rawValue} the value before
+     * any conversion.
+     */
+    public record RelatedFilter(String operator, String column, String relatedColumn,
+                                String rawValue) {
+        public RelatedFilter {
+            operator = Objects.requireNonNull(operator, "filter operator");
+            column = Objects.requireNonNull(column, "filter column");
+            relatedColumn = Objects.requireNonNull(relatedColumn, "related filter column");
         }
     }
 
