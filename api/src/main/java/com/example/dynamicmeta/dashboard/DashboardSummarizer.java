@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-import com.example.dynamicmeta.connection.SecretRedactor;
 import com.example.dynamicmeta.dashboard.WidgetFacts.Fact;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -122,10 +121,10 @@ public class DashboardSummarizer {
                 rows = reader.rows(widget);
             } catch (SQLException | RuntimeException exception) {
                 // Schema lookup, parameter parsing, relationship resolution and
-                // the database itself all surface from the reader; every widget
-                // execution failure is one generic 502, never a leaked message.
-                log.warn("Dashboard widget query failed for {}: {}", widget.id(),
-                        SecretRedactor.redact(exception.getMessage()));
+                // the database itself all surface from the reader; those messages
+                // may name tables or carry SQL, so the log records only a fixed
+                // event and every widget execution failure is one generic 502.
+                log.warn("Dashboard widget query failed");
                 throw new WidgetQueryException("Widget query failed", exception);
             }
             byWidget.put(widget.id(), WidgetFacts.compute(widget, rows));
