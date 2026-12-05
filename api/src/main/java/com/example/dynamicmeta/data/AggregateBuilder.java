@@ -175,16 +175,24 @@ public final class AggregateBuilder {
     private static void ensureUniqueOutputNames(List<ResolvedGroup> groups,
                                                 List<ResolvedMetric> metrics) {
         Set<String> groupNames = new HashSet<>();
+        Set<String> bucketNames = new HashSet<>();
         for (ResolvedGroup group : groups) {
             String name = lower(group.outputName());
-            // Only bucketed groups get generated output names, so only they
-            // are checked for collisions; plain duplicate columns behaved this
-            // way before buckets existed and stay as they were.
-            if (group.bucket() != null && !groupNames.add(name)) {
+            // Plain duplicate columns behaved this way before buckets existed
+            // and stay as they were, but a generated bucket output name must
+            // not collide with any other group name, whichever group comes
+            // first.
+            boolean collision = group.bucket() != null
+                    ? !groupNames.add(name)
+                    : bucketNames.contains(name);
+            if (collision) {
                 throw new IllegalArgumentException(
                         "Duplicate group output name '" + group.outputName() + "'");
             }
             groupNames.add(name);
+            if (group.bucket() != null) {
+                bucketNames.add(name);
+            }
         }
         Set<String> aliases = new HashSet<>();
         for (ResolvedMetric metric : metrics) {

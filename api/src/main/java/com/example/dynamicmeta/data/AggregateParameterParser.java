@@ -88,6 +88,13 @@ public final class AggregateParameterParser {
         return new AggregateSpec.Metric(function, resolveColumn(entity, parts[1]).name());
     }
 
+    /**
+     * Parses one sort token: a leading {@code -} means descending and
+     * {@code +} or no prefix means ascending; a trailing {@code .asc} or
+     * {@code .desc} (any case) states the direction the same way, so
+     * {@code created_at_month.desc} sorts by the bucket output name
+     * {@code created_at_month} descending.
+     */
     private static AggregateSpec.Sort parseSort(String token) {
         if (token == null) return null;
         String column = token;
@@ -97,6 +104,14 @@ public final class AggregateParameterParser {
             column = token.substring(1);
         } else if (token.startsWith("+")) {
             column = token.substring(1);
+        } else {
+            String lowered = column.toLowerCase(Locale.ROOT);
+            if (lowered.endsWith(".desc")) {
+                direction = QuerySpec.Direction.DESC;
+                column = column.substring(0, column.length() - ".desc".length());
+            } else if (lowered.endsWith(".asc")) {
+                column = column.substring(0, column.length() - ".asc".length());
+            }
         }
         if (column.isBlank()) {
             throw new IllegalArgumentException("Invalid aggregate sort");

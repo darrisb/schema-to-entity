@@ -1,5 +1,6 @@
 package com.example.dynamicmeta.data;
 
+import com.example.dynamicmeta.connection.DatabaseType;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -98,9 +99,41 @@ class AggregateParameterParserTests {
                 .hasMessageContaining("Unknown column 'nope'");
     }
 
+    @Test
+    void bucketSortSuffixReachesSqlAsDescendingOrderOnBucketOutputName() {
+        AggregateSpec spec = parseSorted("created_at:month", "created_at_month.desc");
+
+        assertThat(spec.sort()).isNotNull();
+        assertThat(spec.sort().column()).isEqualTo("created_at_month");
+        assertThat(spec.sort().direction()).isEqualTo(QuerySpec.Direction.DESC);
+        assertThat(new AggregateBuilder(DatabaseType.POSTGRESQL).aggregate(SALES, spec).sql())
+                .endsWith("ORDER BY \"created_at_month\" DESC LIMIT ?");
+    }
+
+    @Test
+    void sortSuffixesAreCaseInsensitiveAndLeadingSignsStillWork() {
+        assertThat(parseSorted("created_at:month", "created_at_month.DESC").sort().column())
+                .isEqualTo("created_at_month");
+        assertThat(parseSorted("created_at:month", "created_at_month.DESC").sort().direction())
+                .isEqualTo(QuerySpec.Direction.DESC);
+        assertThat(parseSorted("created_at:month", "created_at_month.asc").sort().direction())
+                .isEqualTo(QuerySpec.Direction.ASC);
+        assertThat(parseSorted("created_at:month", "-created_at_month").sort().column())
+                .isEqualTo("created_at_month");
+        assertThat(parseSorted("created_at:month", "-created_at_month").sort().direction())
+                .isEqualTo(QuerySpec.Direction.DESC);
+    }
+
     private AggregateSpec parse(String group) {
         return parser.parse(SALES, Map.of(
                 "group", List.of(group),
                 "metric", List.of("count")));
+    }
+
+    private AggregateSpec parseSorted(String group, String sort) {
+        return parser.parse(SALES, Map.of(
+                "group", List.of(group),
+                "metric", List.of("count"),
+                "sort", List.of(sort)));
     }
 }

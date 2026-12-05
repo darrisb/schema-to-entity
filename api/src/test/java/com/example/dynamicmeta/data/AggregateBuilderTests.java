@@ -254,6 +254,25 @@ class AggregateBuilderTests {
     }
 
     @Test
+    void duplicateBucketOutputNameIsRejectedWhenPlainGroupComesSecond() {
+        EntityModel entity = new EntityModel("AUDIT", "table", List.of(
+                new ColumnModel("CREATED_AT", "timestamp", ColumnCategory.TIMESTAMP, false),
+                new ColumnModel("CREATED_AT_month", "varchar(20)", ColumnCategory.TEXT, false)),
+                List.of());
+        AggregateSpec spec = new AggregateSpec(
+                List.of(new AggregateSpec.Group("created_at", DateBucket.MONTH),
+                        new AggregateSpec.Group("CREATED_AT_month", null)),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null);
+
+        assertThatThrownBy(() -> new AggregateBuilder(DatabaseType.POSTGRESQL)
+                .aggregate(entity, spec))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Duplicate group output name")
+                .hasMessageContaining("CREATED_AT_month");
+    }
+
+    @Test
     void metricAliasesStillResolveWithBucketedGroups() {
         AggregateSpec spec = new AggregateSpec(
                 List.of(new AggregateSpec.Group("created_at", DateBucket.DAY)),
