@@ -55,18 +55,6 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/dynamic_meta_db
       SPRING_DATASOURCE_USERNAME: dynamic_meta_user
       SPRING_DATASOURCE_PASSWORD: dynamic_meta_password
-      # Read-only data API demo source, pointing at the bundled Postgres.
-      DEMO_DB_URL: jdbc:postgresql://database:5432/dynamic_meta_db
-      DEMO_DB_USERNAME: dynamic_meta_user
-      DEMO_DB_PASSWORD: dynamic_meta_password
-      DEMO_DB_SCHEMA: public
-      # Second demo source: the billing schema in the same Postgres
-      # (created by db/init/02-billing.sql). Two sources give the graph
-      # document its cross-source proposals.
-      BILLING_DB_URL: jdbc:postgresql://database:5432/dynamic_meta_db
-      BILLING_DB_USERNAME: dynamic_meta_user
-      BILLING_DB_PASSWORD: dynamic_meta_password
-      BILLING_DB_SCHEMA: billing
       # Harbor Supply Co. demo company (db/seed): sales and operations are
       # schemas in the bundled Postgres; accounting is the MySQL container,
       # read with a SELECT-only account over TLS.

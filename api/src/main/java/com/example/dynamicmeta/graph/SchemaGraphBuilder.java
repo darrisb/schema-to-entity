@@ -3,6 +3,7 @@ package com.example.dynamicmeta.graph;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -140,7 +141,14 @@ public class SchemaGraphBuilder {
         // and adds proposed relationships, never declared ones, and never a
         // link inside one source.
         if (crossSourceInference) {
-            relationships.addAll(CrossSourceInference.propose(entities));
+            // A column that already has a relationship inside its own source
+            // (a declared foreign key or a view-inferred link) already knows
+            // what it points at, so it gets no cross-source guesses.
+            Set<String> linkedColumns = new HashSet<>();
+            for (GraphRelationship relationship : relationships) {
+                linkedColumns.add(relationship.from());
+            }
+            relationships.addAll(CrossSourceInference.propose(entities, linkedColumns));
         }
 
         Map<String, GraphRelationship> unique = new LinkedHashMap<>();

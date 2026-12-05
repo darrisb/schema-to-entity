@@ -1,6 +1,7 @@
 package com.example.dynamicmeta.graph;
 
 import java.util.List;
+import java.util.Set;
 
 import com.example.dynamicmeta.data.ColumnCategory;
 import org.junit.jupiter.api.Test;
@@ -193,6 +194,30 @@ class CrossSourceInferenceTests {
                 "shop:orders.customer_id->partners:customers.id");
         assertThat(proposals).allSatisfy(
                 proposal -> assertThat(proposal.confidence()).isEqualTo(0.8));
+    }
+
+    @Test
+    void aColumnWithADeclaredRelationshipGetsNoCrossSourceProposal() {
+        // payments.invoice_id already has a foreign key to its own source's
+        // invoices, so another source's invoices table is not a candidate.
+        GraphEntity payments = entity("accounting", "payments",
+                List.of(column("accounting", "payments", "id", "int", ColumnCategory.NUMBER),
+                        column("accounting", "payments", "invoice_id", "int", ColumnCategory.NUMBER),
+                        column("accounting", "payments", "customer_id", "int", ColumnCategory.NUMBER)),
+                List.of("id"));
+        GraphEntity otherInvoices = entity("billing", "invoices",
+                List.of(column("billing", "invoices", "id", "int", ColumnCategory.NUMBER)),
+                List.of("id"));
+        GraphEntity customers = entity("sales", "customers",
+                List.of(column("sales", "customers", "id", "int", ColumnCategory.NUMBER)),
+                List.of("id"));
+
+        List<GraphRelationship> proposals = CrossSourceInference.propose(
+                List.of(payments, otherInvoices, customers),
+                Set.of("accounting:payments.invoice_id"));
+
+        assertThat(proposals).extracting(GraphRelationship::id)
+                .containsExactly("accounting:payments.customer_id->sales:customers.id");
     }
 
     // -------------------------------------------------------------------

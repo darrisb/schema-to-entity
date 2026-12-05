@@ -15,7 +15,8 @@ Links to try in the console:
 - `accounting.invoices.customer_id` to `sales.customers.id` and
   `accounting.invoices.order_id` to `sales.orders.id` are proposed
   automatically because the names match. Confirm them on the Relationships
-  screen. The older demo `billing.customers` is also proposed; reject that one.
+  screen. Columns that already have a foreign key (payments and refunds to
+  invoices, orders to customers) get no cross-database guesses.
 - `sales.customers.sales_rep_id` to `operations.employees.id` is not proposed,
   because the names don't match. Add it on the Links screen.
 
@@ -48,8 +49,9 @@ If `docker volume rm` says a volume doesn't exist, run `docker volume ls` and
 use the names ending in `_postgres_data` and `_mysql_data`; the prefix is your
 folder name. The first start takes a minute or two while MySQL loads.
 
-The three new sources get their drift baselines on their first check; nothing
-changes for the existing `demo` and `billing` sources.
+The sources get fresh drift baselines on their first check. The older toy
+tables (`db/init/01-schema.sql`, `02-billing.sql`) are still created but are no
+longer configured as sources.
 
 ## Regenerating
 
