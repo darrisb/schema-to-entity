@@ -119,6 +119,12 @@ public final class LlmTools {
      * a bucketed group returns the first day of the period in a result column
      * named {@code column_bucket} (for example {@code created_at_month}).
      * Bucketed groups sort chronologically unless the caller sorts otherwise.
+     * An item may also be a related group {@code fk_column->target_column}
+     * (optionally {@code fk_column->target_column:month}) that groups by a
+     * column of a linked table reached through a declared or confirmed
+     * relationship; its result column is named
+     * {@code fk_column_target_column[_bucket]} (for example
+     * {@code department_id_name}).
      */
     public Map<String, Object> aggregate(String entityId, List<String> group,
                                          List<String> metrics, Map<String, ?> filters,

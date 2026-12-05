@@ -97,6 +97,31 @@ class DashboardPromptTests {
     }
 
     @Test
+    void systemTextCarriesTheRelatedGroupRules() {
+        String system = prompt.systemText();
+
+        assertThat(system)
+                .contains("To group by a value stored in a linked table, write "
+                        + "fk_column->target_column in groupBy (example: department_id->name); "
+                        + "the output name is fk_column_target_column. Use it to show names "
+                        + "instead of ids.")
+                .contains("Money amounts often live on a child table (order line totals on "
+                        + "order_items); sum them there and group by the parent's date with "
+                        + "fk->date:month.");
+    }
+
+    @Test
+    void summaryListsUsableLinksWithTheirTargetColumns() {
+        String system = prompt.systemText();
+
+        // The declared foreign key is listed with the target entity and its
+        // columns, so the LLM can group invoices by a department value.
+        assertThat(system)
+                .contains("links: department_id -> billing:departments (id, name)")
+                .contains("id <- billing:invoices.department_id");
+    }
+
+    @Test
     void questionIsTheUserMessageAfterTheSystemMessage() {
         List<LlmChatClient.Message> messages = prompt.messages("Show revenue by month.");
 
@@ -114,7 +139,10 @@ class DashboardPromptTests {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
             statement.execute("DROP ALL OBJECTS");
+            statement.execute("create table departments (id bigint primary key, "
+                    + "name varchar(40))");
             statement.execute("create table invoices (id bigint primary key, "
+                    + "department_id bigint references departments(id), "
                     + "status varchar(20), amount numeric(10,2), created_at date)");
         }
     }

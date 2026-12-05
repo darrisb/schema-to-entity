@@ -339,8 +339,12 @@ public class SchemaToEntityAutoConfiguration {
                 @Bean
                 @ConditionalOnMissingBean
                 DashboardSpecValidator dashboardSpecValidator(SchemaCache schemaCache,
-                        QueryParameterParser queryParameterParser) {
-                    return new DashboardSpecValidator(schemaCache, queryParameterParser);
+                        QueryParameterParser queryParameterParser,
+                        ObjectProvider<RelatedGroupResolver> relatedGroupResolver,
+                        SchemaToEntityProperties properties) {
+                    return new DashboardSpecValidator(schemaCache, queryParameterParser,
+                            properties.isGraphEnabled()
+                                    ? relatedGroupResolver.getIfAvailable() : null);
                 }
 
                 @Bean

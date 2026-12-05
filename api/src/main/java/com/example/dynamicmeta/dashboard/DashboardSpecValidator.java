@@ -11,9 +11,12 @@ import com.example.dynamicmeta.connection.DatabaseType;
 import com.example.dynamicmeta.data.AggregateBuilder;
 import com.example.dynamicmeta.data.AggregateParameterParser;
 import com.example.dynamicmeta.data.AggregateSpec;
+import com.example.dynamicmeta.data.DateBucket;
 import com.example.dynamicmeta.data.EntityModel;
 import com.example.dynamicmeta.data.EntityNotFoundException;
 import com.example.dynamicmeta.data.QueryParameterParser;
+import com.example.dynamicmeta.data.RelatedGroupResolver;
+import com.example.dynamicmeta.data.ResolvedGroup;
 import com.example.dynamicmeta.data.SchemaCache;
 import com.example.dynamicmeta.data.SourceNotFoundException;
 import com.example.dynamicmeta.data.SourceSchema;
@@ -28,6 +31,13 @@ import com.example.dynamicmeta.data.SourceSchema;
  * accepts. Both collect every problem instead of stopping at the first, so
  * the messages can be sent back to the LLM. Widget text never reaches SQL:
  * it only flows through these parameter maps and parsers.
+ * <p>
+ * A related group ({@code fk_column->target_column}) is resolved with the
+ * same {@link RelatedGroupResolver} the aggregate endpoint uses — when the
+ * validator was built with one — and the statement is then planned the same
+ * way: a same-source link as a join, a cross-source link through the
+ * endpoint's two-step base plan. Resolver failures (a proposed link, a
+ * missing target column) are reported as widget errors.
  */
 public final class DashboardSpecValidator {
 
@@ -48,18 +58,34 @@ public final class DashboardSpecValidator {
     private final SchemaCache schemaCache;
     private final QueryParameterParser queryParameterParser;
     private final AggregateParameterParser aggregateParameterParser;
+    private final RelatedGroupResolver relatedGroupResolver;
+
+    /**
+     * Creates a validator that checks widget queries against the cached
+     * schemas without related-group support: a widget grouping by a linked
+     * table fails exactly as the aggregate endpoint fails when the graph is
+     * off.
+     */
+    public DashboardSpecValidator(SchemaCache schemaCache,
+                                  QueryParameterParser queryParameterParser) {
+        this(schemaCache, queryParameterParser, null);
+    }
 
     /**
      * Creates a validator that checks widget queries against the schemas
      * cached for the data API, with the same page-size bounds the endpoints
-     * enforce.
+     * enforce, and resolves related groups with the given resolver (null
+     * when the graph is unavailable, which rejects related groups like the
+     * endpoint does).
      */
     public DashboardSpecValidator(SchemaCache schemaCache,
-                                  QueryParameterParser queryParameterParser) {
+                                  QueryParameterParser queryParameterParser,
+                                  RelatedGroupResolver relatedGroupResolver) {
         this.schemaCache = Objects.requireNonNull(schemaCache, "schemaCache");
         this.queryParameterParser =
                 Objects.requireNonNull(queryParameterParser, "queryParameterParser");
         this.aggregateParameterParser = new AggregateParameterParser(queryParameterParser);
+        this.relatedGroupResolver = relatedGroupResolver;
     }
 
     /** Validates a spec's structure and returns every problem found. */
@@ -123,11 +149,18 @@ public final class DashboardSpecValidator {
             errors.add(prefix + ": " + exception.getMessage());
             return;
         }
+        List<ResolvedGroup> plan;
+        try {
+            plan = resolveGroups(widget.entity(), resolved, spec);
+        } catch (IllegalArgumentException exception) {
+            errors.add(prefix + ": " + exception.getMessage());
+            return;
+        }
         List<String> groupNames = spec.groupBy().stream()
                 .map(AggregateSpec.Group::outputName).toList();
         List<String> metricNames;
         try {
-            metricNames = metricNames(resolved, spec);
+            metricNames = metricNames(resolved, spec, plan);
         } catch (IllegalArgumentException exception) {
             errors.add(prefix + ": " + exception.getMessage());
             return;
@@ -180,13 +213,41 @@ public final class DashboardSpecValidator {
     }
 
     /**
-     * The metric output names the aggregate endpoint would return, resolved
-     * by the real {@link AggregateBuilder}. The statement is built first —
-     * the same pure path {@link com.example.dynamicmeta.data.DataQueryService}
-     * runs for the aggregate endpoint — so groups, metrics and the sort name
-     * are validated exactly as the data API validates them.
+     * Plans the widget's groups exactly as {@link com.example.dynamicmeta.data.DataQueryService}
+     * does: plain groups pass through, related groups resolve through the
+     * graph's {@link RelatedGroupResolver} and are refused with the resolver's
+     * own message when no link is usable. Without a resolver — the graph is
+     * off — a related group is refused with the endpoint's message.
      */
-    private static List<String> metricNames(ResolvedEntity resolved, AggregateSpec spec) {
+    private List<ResolvedGroup> resolveGroups(String entityId, ResolvedEntity resolved,
+                                              AggregateSpec spec) {
+        if (spec.groupBy().stream().noneMatch(group -> group.relatedColumn() != null)) {
+            return spec.groupBy().stream().map(ResolvedGroup::plain).toList();
+        }
+        if (relatedGroupResolver == null) {
+            throw new IllegalArgumentException(
+                    "grouping by a related table needs graph-enabled: true");
+        }
+        return relatedGroupResolver.resolve(entityId.substring(0, entityId.indexOf(':')),
+                resolved.entity(), spec);
+    }
+
+    /**
+     * The metric output names the aggregate endpoint would return, resolved
+     * by the real {@link AggregateBuilder} with the endpoint's three-argument
+     * overload, so same-source related groups are accepted through their join
+     * plan. The statement is built first — the same pure path
+     * {@link com.example.dynamicmeta.data.DataQueryService} runs for the
+     * aggregate endpoint — so groups, metrics and the sort name are validated
+     * exactly as the data API validates them. A cross-source plan is built
+     * from the endpoint's step-1 base plan instead (related groups rewritten
+     * to their plain link columns, no sort), which the two-step read then
+     * merges; its sort is checked against the output names the merged rows
+     * carry, as {@link com.example.dynamicmeta.data.CrossSourceGroupMerger}
+     * does at run time.
+     */
+    private static List<String> metricNames(ResolvedEntity resolved, AggregateSpec spec,
+                                            List<ResolvedGroup> plan) {
         DatabaseType databaseType = DatabaseType.fromId(resolved.schema().databaseType());
         if (databaseType == null) {
             throw new IllegalArgumentException(
@@ -194,8 +255,51 @@ public final class DashboardSpecValidator {
         }
         AggregateBuilder builder = new AggregateBuilder(databaseType,
                 resolved.schema().catalog(), resolved.schema().schema());
-        builder.aggregate(resolved.entity(), spec);
-        return builder.metricAliases(resolved.entity(), spec);
+        boolean crossSource = plan.stream()
+                .anyMatch(group -> group.related() && !group.sameSource());
+        if (!crossSource) {
+            builder.aggregate(resolved.entity(), spec, plan);
+            return builder.metricAliases(resolved.entity(), spec, plan);
+        }
+        List<ResolvedGroup> basePlan = plan.stream()
+                .map(DashboardSpecValidator::withoutLink).toList();
+        AggregateSpec baseSpec = new AggregateSpec(
+                basePlan.stream().map(ResolvedGroup::group).toList(), spec.metrics(),
+                spec.equals(), spec.notEquals(), spec.contains(), spec.nullChecks(),
+                spec.ranges(), null, null);
+        builder.aggregate(resolved.entity(), baseSpec, basePlan);
+        List<String> metrics = builder.metricAliases(resolved.entity(), baseSpec, basePlan);
+        checkCrossSourceSort(spec, metrics);
+        return metrics;
+    }
+
+    /** Mirrors the data service's rewrite of a cross-source group to its link column. */
+    private static ResolvedGroup withoutLink(ResolvedGroup plan) {
+        if (!plan.related() || plan.sameSource()) {
+            return plan;
+        }
+        return ResolvedGroup.plain(
+                new AggregateSpec.Group(plan.group().column(), (DateBucket) null));
+    }
+
+    /**
+     * Rejects a sort the merged cross-source rows could not answer with,
+     * naming the same error the two-step read throws: the sort must be one of
+     * the spec's group output names or metric aliases.
+     */
+    private static void checkCrossSourceSort(AggregateSpec spec, List<String> metrics) {
+        AggregateSpec.Sort sort = spec.sort();
+        if (sort == null) {
+            return;
+        }
+        boolean known = spec.groupBy().stream()
+                .map(AggregateSpec.Group::outputName)
+                .anyMatch(sort.column()::equalsIgnoreCase)
+                || metrics.stream().anyMatch(sort.column()::equalsIgnoreCase);
+        if (!known) {
+            throw new IllegalArgumentException(
+                    "Unknown aggregate sort column '" + sort.column() + "'");
+        }
     }
 
     /**

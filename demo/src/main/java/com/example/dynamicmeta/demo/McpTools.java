@@ -46,10 +46,10 @@ public final class McpTools {
         return delegate.queryEntity(entityId, filters, fields, sort, limit, expand);
     }
 
-    @Tool(name = "aggregate", description = "Run a read-only aggregate SELECT built from the cached schema. Filter map keys are eq.column, contains.column, gt.column, gte.column, lt.column, lte.column, neq.column, or isnull.column; values are always bound parameters. Group items may be 'column' or 'column:day|month|quarter|year' for date and timestamp columns; a bucketed group returns the first day of the period in a result column named column_bucket (for example created_at_month).")
+    @Tool(name = "aggregate", description = "Run a read-only aggregate SELECT built from the cached schema. Filter map keys are eq.column, contains.column, gt.column, gte.column, lt.column, lte.column, neq.column, or isnull.column; values are always bound parameters. Group items may be 'column' or 'column:day|month|quarter|year' for date and timestamp columns; a bucketed group returns the first day of the period in a result column named column_bucket (for example created_at_month). An item may also be a related group 'fk_column->target_column' (optionally with a bucket, 'fk_column->target_column:month') that groups by a column of a table linked through a declared or confirmed relationship; its result column is named fk_column_target_column (for example department_id_name).")
     public Map<String, Object> aggregate(
             @ToolParam(description = "Entity ID in source:entity form") String entityId,
-            @ToolParam(description = "Cached-schema columns to group by; date and timestamp columns may carry a :day, :month, :quarter or :year bucket, returned as column_bucket", required = false) List<String> group,
+            @ToolParam(description = "Cached-schema columns to group by; date and timestamp columns may carry a :day, :month, :quarter or :year bucket, returned as column_bucket; linked-table columns use fk_column->target_column[:bucket], returned as fk_column_target_column_bucket", required = false) List<String> group,
             @ToolParam(description = "Metrics such as count or sum:column") List<String> metrics,
             @ToolParam(description = "Filters keyed by eq./contains./gt./gte./lt./lte./neq./isnull. plus a cached-schema column name") Map<String, ?> filters,
             @ToolParam(description = "Aggregate output fields to sort; prefix descending fields with '-'", required = false) List<String> sort,

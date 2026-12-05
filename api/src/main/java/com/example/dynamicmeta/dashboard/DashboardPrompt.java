@@ -47,7 +47,14 @@ public final class DashboardPrompt {
             Never invent numbers.
             Prefer line-chart for values over time, bar-chart for comparing \
             categories, kpi for single totals, table for lists.
-            Use date buckets (column:month) for time questions.""";
+            Use date buckets (column:month) for time questions.
+            To group by a value stored in a linked table, write \
+            fk_column->target_column in groupBy (example: department_id->name); \
+            the output name is fk_column_target_column. Use it to show names \
+            instead of ids.
+            Money amounts often live on a child table (order line totals on \
+            order_items); sum them there and group by the parent's date with \
+            fk->date:month.""";
 
     private final SchemaSummary summary;
     private final Clock clock;

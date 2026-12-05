@@ -1,5 +1,6 @@
 package com.example.dynamicmeta.dashboard;
 
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
@@ -14,13 +15,18 @@ import com.example.dynamicmeta.connection.ConnectionStringParser;
 import com.example.dynamicmeta.connection.JdbcConnectionFactory;
 import com.example.dynamicmeta.data.DataSourceDefinitions;
 import com.example.dynamicmeta.data.QueryParameterParser;
+import com.example.dynamicmeta.data.RelatedGroupResolver;
+import com.example.dynamicmeta.data.RelationshipExpander;
 import com.example.dynamicmeta.data.SchemaCache;
 import com.example.dynamicmeta.data.SourceRegistry;
+import com.example.dynamicmeta.graph.OverlayStore;
+import com.example.dynamicmeta.graph.SchemaGraphBuilder;
 
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -34,10 +40,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DashboardSpecValidatorQueryTests {
 
     private static final String URL = "jdbc:h2:mem:ste_dashboard_query;DB_CLOSE_DELAY=-1";
+    private static final String CRM_URL = "jdbc:h2:mem:ste_dashboard_query_crm;DB_CLOSE_DELAY=-1";
+    /** The only link for expenses.customer_id is an unconfirmed cross-source proposal. */
+    private static final String CUSTOMER_LINK =
+            "orders:expenses.customer_id->crm:customers.id";
     private static final ConnectionStringParser PARSER = new ConnectionStringParser();
     private static final ConnectionPolicy POLICY = new ConnectionPolicy(List.of(), true);
 
+    @TempDir
+    Path tempDir;
+
     private SourceRegistry registry;
+    private SchemaCache cache;
+    private QueryParameterParser queryParameterParser;
+    private OverlayStore overlay;
     private DashboardSpecValidator validator;
 
     @BeforeEach
@@ -49,21 +65,34 @@ class DashboardSpecValidatorQueryTests {
         source.setPassword("");
         source.setSchema("PUBLIC");
         source.setHiddenColumns(List.of("secret"));
+        SourceProperties crm = new SourceProperties();
+        crm.setUrl(CRM_URL);
+        crm.setUsername("sa");
+        crm.setPassword("");
+        crm.setSchema("PUBLIC");
 
         SchemaToEntityProperties properties = new SchemaToEntityProperties();
-        properties.setSources(Map.of("orders", source));
+        properties.setSources(Map.of("orders", source, "crm", crm));
         properties.setDefaultPageSize(20);
         properties.setMaxPageSize(100);
         properties.setQueryTimeout(Duration.ofSeconds(15));
+        properties.setGraphEnabled(true);
 
         registry = new SourceRegistry(DataSourceDefinitions.from(properties, PARSER, POLICY),
                 new JdbcConnectionFactory(Duration.ofSeconds(10), Duration.ofSeconds(60)),
                 PARSER, Duration.ofSeconds(10));
-        SchemaCache cache = new SchemaCache(registry,
+        cache = new SchemaCache(registry,
                 new SchemaDiscoveryService(null, properties, POLICY,
                         new JdbcConnectionFactory(Duration.ofSeconds(10), Duration.ofSeconds(60))),
                 properties);
-        validator = new DashboardSpecValidator(cache, new QueryParameterParser(properties));
+        queryParameterParser = new QueryParameterParser(properties);
+        // RG-005: related groups resolve through the graph, wired as the
+        // starter wires the validator: expander, then resolver, then validator.
+        overlay = new OverlayStore(tempDir.resolve("overlay.json"));
+        RelationshipExpander expander = new RelationshipExpander(
+                new SchemaGraphBuilder(registry, cache), overlay);
+        validator = new DashboardSpecValidator(cache, queryParameterParser,
+                new RelatedGroupResolver(expander, cache));
     }
 
     @AfterEach
@@ -259,6 +288,97 @@ class DashboardSpecValidatorQueryTests {
                 Map.of("metric", List.of("count")));
     }
 
+    /** A valid bar-chart widget grouping by a related column with the given names. */
+    private static DashboardWidget relatedBarChart(String entity, String group, String x,
+                                                   String metric, String y) {
+        return new DashboardWidget("w1", DashboardWidget.TYPE_BAR_CHART, "Linked", entity,
+                List.of(group), List.of(metric), Map.of(), List.of(), null, null,
+                x, List.of(y), null);
+    }
+
+    @Test
+    void relatedGroupThroughADeclaredForeignKeyIsAccepted() {
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(
+                relatedBarChart("orders:expenses", "department_id->name",
+                        "department_id_name", "sum:amount", "sum_amount")));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
+    void relatedDateBucketGroupIsAcceptedWithItsJoinedOutputName() {
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(
+                new DashboardWidget("w1", DashboardWidget.TYPE_LINE_CHART, "By month",
+                        "orders:expenses", List.of("department_id->opened_on:month"),
+                        List.of("sum:amount"), Map.of(), List.of(), null, 24,
+                        "department_id_opened_on_month", List.of("sum_amount"), null)));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
+    void relatedGroupOverAProposedLinkIsRejectedWithTheResolverMessage() {
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(
+                relatedBarChart("orders:expenses", "customer_id->name",
+                        "customer_id_name", "count", "count")));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        // H2 reports the base column upper-cased, so the resolver names it that way.
+        assertThat(result.errors()).singleElement().satisfies(message -> {
+            assertThat(message).startsWith("w1: ");
+            assertThat(message).containsIgnoringCase("has no declared or confirmed"
+                    + " relationship; confirm one on the Relationships screen first");
+        });
+    }
+
+    @Test
+    void relatedGroupOverAConfirmedCrossSourceLinkIsAccepted() {
+        overlay.decide(CUSTOMER_LINK, "confirmed");
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(
+                relatedBarChart("orders:expenses", "customer_id->name",
+                        "customer_id_name", "count", "count")));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
+    void unknownRelatedColumnOfALinkedTableIsRejectedWithTheResolverMessage() {
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(
+                relatedBarChart("orders:expenses", "department_id->label",
+                        "department_id_label", "count", "count")));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.errors()).singleElement().satisfies(message -> {
+            assertThat(message).startsWith("w1: ");
+            assertThat(message).containsIgnoringCase("has no column 'label'");
+        });
+    }
+
+    @Test
+    void relatedGroupWithoutAResolverIsRejectedLikeTheEndpointDoes() {
+        DashboardSpecValidator withoutResolver =
+                new DashboardSpecValidator(cache, queryParameterParser);
+        DashboardSpec spec = new DashboardSpec("Spend", List.of(
+                relatedBarChart("orders:expenses", "department_id->name",
+                        "department_id_name", "count", "count")));
+
+        DashboardValidationResult result = withoutResolver.validate(spec);
+
+        assertThat(result.errors()).containsExactly(
+                "w1: grouping by a related table needs graph-enabled: true");
+    }
+
     private static void seed() throws Exception {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL(URL);
@@ -282,6 +402,27 @@ class DashboardSpecValidatorQueryTests {
                     + "(4, date '2026-01-22', 5.50, 'open'),"
                     + "(5, date '2026-02-10', 20.00, 'closed'),"
                     + "(6, date '2026-03-03', 7.25, 'refunded')");
+            // RG-005: expenses carries a declared foreign key to departments
+            // and a bare customer_id whose only link is a cross-source proposal.
+            statement.execute("create table departments (id bigint primary key, "
+                    + "name varchar(40), opened_on date)");
+            statement.execute("insert into departments values "
+                    + "(1, 'tools', date '2025-12-01'), (2, 'home', date '2026-01-15')");
+            statement.execute("create table expenses (id bigint primary key, "
+                    + "department_id bigint references departments(id), customer_id bigint, "
+                    + "amount numeric(10,2), spent_on date)");
+            statement.execute("insert into expenses values "
+                    + "(1, 1, 1, 10.00, date '2026-01-05'),"
+                    + "(2, 2, 2, 5.50, date '2026-02-10')");
+        }
+        JdbcDataSource crm = new JdbcDataSource();
+        crm.setURL(CRM_URL);
+        crm.setUser("sa");
+        try (Connection connection = crm.getConnection();
+             Statement statement = connection.createStatement()) {
+            statement.execute("DROP ALL OBJECTS");
+            statement.execute("create table customers (id bigint primary key, name varchar(40))");
+            statement.execute("insert into customers values (1, 'Acme'), (2, 'Globex')");
         }
     }
 }

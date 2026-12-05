@@ -93,6 +93,9 @@ class SchemaSummaryTests {
                 .contains("crm:customers (table, key ID) - Customers: CRM accounts")
                 .contains("columns: ID NUMBER")
                 .contains("id <- commerce:orders.customer_id")
+                // RG-005: the usable (outgoing) link names its target entity and
+                // its first columns; crm:customers has seven visible ones.
+                .contains("customer_id -> crm:customers (id, name, phone, street, town, website, ...)")
                 .doesNotContain("SECRET_NOTE");
     }
 
@@ -225,9 +228,13 @@ class SchemaSummaryTests {
         JdbcDataSource crm = dataSource(CRM_URL);
         try (Connection connection = crm.getConnection(); Statement statement = connection.createStatement()) {
             statement.execute("DROP ALL OBJECTS");
-            statement.execute("create table customers (id bigint primary key, name varchar(80), secret_note varchar(80))");
+            // Seven visible columns (secret_note stays hidden), named so they
+            // sort after id and name: the link line must name at most six.
+            statement.execute("create table customers (id bigint primary key, name varchar(80), "
+                    + "secret_note varchar(80), phone varchar(30), street varchar(60), "
+                    + "town varchar(40), website varchar(80), zip varchar(12))");
             try (PreparedStatement insert = connection.prepareStatement(
-                    "insert into customers values (?, ?, ?)") ) {
+                    "insert into customers (id, name, secret_note) values (?, ?, ?)") ) {
                 for (int i = 1; i <= 21; i++) {
                     insert.setLong(1, i);
                     insert.setString(2, "customer-" + i);
