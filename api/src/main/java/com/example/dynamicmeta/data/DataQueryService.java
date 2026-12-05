@@ -330,7 +330,19 @@ public final class DataQueryService {
         return List.copyOf(columns);
     }
 
-    /** Runs one validated, read-only grouped aggregate query. */
+    /**
+     * Runs one validated, read-only grouped aggregate query.
+     * <p>
+     * RF-004: a related filter whose link crosses into another database runs
+     * as a key lookup — one read-only query per link column on the target
+     * source finds the matching target keys, and the base query then narrows
+     * to them through an internal IN filter the parser never accepts from a
+     * request. A lookup that matched no keys answers with zero rows without
+     * touching the base table. Same-source plans keep running inside the
+     * statement through {@link AggregateBuilder}, and the two-step
+     * cross-source group path applies both filter kinds to its step-1 base
+     * query.
+     */
     public AggregateResult aggregate(String source, String entity,
                                      Map<String, List<String>> parameters) throws SQLException {
         SourceSchema schema = schemaCache.get(source);
@@ -338,24 +350,33 @@ public final class DataQueryService {
         AggregateSpec spec = aggregateParameterParser.parse(model, parameters);
         List<ResolvedGroup> resolved = resolveRelatedGroups(source, model, spec);
         List<ResolvedFilter> filters = resolveRelatedFilters(source, model, spec);
-        if (!filters.isEmpty()
-                && (filters.stream().anyMatch(filter -> !filter.sameSource())
-                        || resolved.stream().anyMatch(DataQueryService::crossSourceGroup))) {
-            // RF-003 runs same-source filter plans inside the SQL; the target
-            // key lookup, and filters riding along with the two-step group
-            // read, come with the next step.
-            throw new IllegalArgumentException("cross-database filters are not supported yet");
-        }
         List<String> groups = spec.groupBy().stream()
                 .map(AggregateSpec.Group::outputName).toList();
+        List<ResolvedFilter> joined = filters.stream()
+                .filter(ResolvedFilter::sameSource).toList();
+        List<ResolvedFilter> crossSource = filters.stream()
+                .filter(filter -> !filter.sameSource()).toList();
+        AggregateSpec runSpec = spec;
+        if (!crossSource.isEmpty()) {
+            List<AggregateSpec.InFilter> internal = new ArrayList<>();
+            for (List<ResolvedFilter> link : linksByColumn(crossSource).values()) {
+                List<Object> keys = matchingKeys(model, link);
+                if (keys.isEmpty()) {
+                    return emptyFilterResult(schema, model, spec, resolved, groups);
+                }
+                internal.add(new AggregateSpec.InFilter(link.getFirst().filter().column(), keys));
+            }
+            runSpec = spec.withInternalInFilters(internal);
+        }
         if (resolved.stream().anyMatch(DataQueryService::crossSourceGroup)) {
-            return aggregateAcrossSources(source, schema, model, spec, resolved, groups);
+            return aggregateAcrossSources(source, schema, model, runSpec, resolved, joined,
+                    groups);
         }
         DatabaseType databaseType = databaseType(schema);
         AggregateBuilder builder = new AggregateBuilder(
                 databaseType, schema.catalog(), schema.schema());
-        SqlStatement select = builder.aggregate(model, spec, resolved, filters);
-        List<String> metrics = builder.metricAliases(model, spec, resolved, filters);
+        SqlStatement select = builder.aggregate(model, runSpec, resolved, joined);
+        List<String> metrics = builder.metricAliases(model, runSpec, resolved, joined);
 
         try (Connection connection = registry.get(source).getConnection()) {
             List<Map<String, Object>> rows = executeRows(connection, select, spec.limit());
@@ -367,6 +388,14 @@ public final class DataQueryService {
     private static final int MAX_CROSS_SOURCE_GROUPS = 5000;
     /** Distinct link values queried per IN statement in step 2 (RG-004). */
     private static final int CROSS_SOURCE_LOOKUP_BATCH = 500;
+    /** Hard cap on the target keys a cross-source related filter may match (RF-004). */
+    private static final int MAX_CROSS_SOURCE_FILTER_KEYS = 5000;
+    /**
+     * The key cap {@link #matchingKeys} enforces; package-private so a
+     * focused test can exercise the refusal without seeding five thousand
+     * matching rows.
+     */
+    int crossSourceFilterKeyLimit = MAX_CROSS_SOURCE_FILTER_KEYS;
 
     /**
      * RG-004: runs an aggregate that groups by a column of a table in another
@@ -380,11 +409,14 @@ public final class DataQueryService {
      * so the merge groups exactly what a SQL bucket would have.
      * Step 3 hands both to {@link CrossSourceGroupMerger}, which merges and
      * sorts in Java. Plain and same-source joined groups ride along in step 1
-     * unchanged.
+     * unchanged, as do same-source related filters (RF-003) and the internal
+     * IN filters carrying cross-source filter keys (RF-004) — step 1's base
+     * query is where they all run.
      */
     private AggregateResult aggregateAcrossSources(String source, SourceSchema schema,
                                                    EntityModel model, AggregateSpec spec,
                                                    List<ResolvedGroup> resolved,
+                                                   List<ResolvedFilter> filters,
                                                    List<String> groups) throws SQLException {
         List<ResolvedGroup> basePlan = resolved.stream()
                 .map(DataQueryService::withoutLink)
@@ -392,11 +424,11 @@ public final class DataQueryService {
         AggregateSpec baseSpec = new AggregateSpec(
                 basePlan.stream().map(ResolvedGroup::group).toList(), spec.metrics(),
                 spec.equals(), spec.notEquals(), spec.contains(), spec.nullChecks(),
-                spec.ranges(), null, null);
+                spec.ranges(), null, null, spec.relatedFilters(), spec.internalInFilters());
         AggregateBuilder builder = new AggregateBuilder(
                 databaseType(schema), schema.catalog(), schema.schema());
-        SqlStatement select = builder.aggregate(model, baseSpec, basePlan);
-        List<String> metrics = builder.metricAliases(model, baseSpec, basePlan);
+        SqlStatement select = builder.aggregate(model, baseSpec, basePlan, filters);
+        List<String> metrics = builder.metricAliases(model, baseSpec, basePlan, filters);
 
         List<Map<String, Object>> baseRows;
         try (Connection connection = registry.get(source).getConnection()) {
@@ -489,14 +521,97 @@ public final class DataQueryService {
     }
 
     /**
-     * RF-003: every related filter ({@code operator.fk_column->target_column})
+     * RF-004: cross-source filter plans grouped by their base link column
+     * (lower-cased, so two spellings of one column share a lookup), keeping
+     * request order. One link column means one target-side key lookup with
+     * all its filters ANDed together.
+     */
+    private static Map<String, List<ResolvedFilter>> linksByColumn(
+            List<ResolvedFilter> crossSource) {
+        Map<String, List<ResolvedFilter>> links = new LinkedHashMap<>();
+        for (ResolvedFilter filter : crossSource) {
+            links.computeIfAbsent(filter.filter().column().toLowerCase(java.util.Locale.ROOT),
+                    column -> new ArrayList<>()).add(filter);
+        }
+        return links;
+    }
+
+    /**
+     * RF-004 step 1: the matching target keys of one cross-source link, read
+     * with a single read-only {@code SELECT DISTINCT key} on the target
+     * source's own connection and builder — the link's filters ANDed with
+     * their converted values through the normal filter SQL helpers. They run
+     * directly against the target table, not through a {@code LEFT JOIN}, so
+     * a {@code neq} keeps its plain {@code <>} meaning here. More than
+     * {@link #crossSourceFilterKeyLimit} matching keys is refused: an IN list
+     * that size filters nothing worth the crossing. Returned keys are bound
+     * with the base link column's type ({@link #bindable}) and deduplicated
+     * by value ({@link #matchKey}); nulls drop out, as no base row with a
+     * null link can match.
+     */
+    private List<Object> matchingKeys(EntityModel base, List<ResolvedFilter> link)
+            throws SQLException {
+        ResolvedFilter first = link.getFirst();
+        SourceSchema targetSchema = schemaCache.get(first.targetSource());
+        SelectBuilder targetBuilder = builder(targetSchema);
+        List<SelectBuilder.FilterCondition> conditions = new ArrayList<>(link.size());
+        for (ResolvedFilter filter : link) {
+            conditions.add(new SelectBuilder.FilterCondition(
+                    targetBuilder.quote(filter.targetColumn().name()),
+                    filter.filter().operator(), filter.value()));
+        }
+        SqlStatement lookup = targetBuilder.selectMatchingKeys(
+                first.targetEntity(), first.targetKey().name(), conditions);
+        List<Map<String, Object>> matches;
+        try (Connection connection = registry.get(first.targetSource()).getConnection()) {
+            matches = executeRows(connection, lookup, crossSourceFilterKeyLimit + 1);
+        }
+        if (matches.size() > crossSourceFilterKeyLimit) {
+            throw new IllegalArgumentException("too many matching rows in "
+                    + first.targetSource() + ":" + first.targetEntity().name()
+                    + " to filter across databases; narrow the filter");
+        }
+        ColumnModel baseColumn = resolveColumn(base, first.filter().column());
+        List<Object> keys = new ArrayList<>(matches.size());
+        Set<Object> seenKeys = new LinkedHashSet<>();
+        for (Map<String, Object> row : matches) {
+            Object value = bindable(value(row, first.targetKey().name()), baseColumn);
+            if (value != null && seenKeys.add(matchKey(value, baseColumn))) {
+                keys.add(value);
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * RF-004: the answer when a cross-source filter's key lookup matched no
+     * target keys — an IN over no keys selects nothing, so the base table is
+     * never queried and the rows are simply empty. The reported groups and
+     * metric aliases are still validated through the builder, on a copy of
+     * the spec without the related filters (the same step-1 group rewrite the
+     * two-step read applies when a cross-source group is present).
+     */
+    private AggregateResult emptyFilterResult(SourceSchema schema, EntityModel model,
+                                              AggregateSpec spec, List<ResolvedGroup> resolved,
+                                              List<String> groups) {
+        List<ResolvedGroup> plan = resolved.stream().anyMatch(DataQueryService::crossSourceGroup)
+                ? resolved.stream().map(DataQueryService::withoutLink).toList() : resolved;
+        AggregateSpec shape = new AggregateSpec(
+                plan.stream().map(ResolvedGroup::group).toList(), spec.metrics(),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null);
+        AggregateBuilder builder = new AggregateBuilder(
+                databaseType(schema), schema.catalog(), schema.schema());
+        return new AggregateResult(groups, builder.metricAliases(model, shape, plan), List.of());
+    }
+
+    /**
+     * RF-002/RF-004: every related filter ({@code operator.fk_column->target_column})
      * becomes a {@link ResolvedFilter} plan through the same graph lookup as a
      * related group; specs without one resolve empty without touching the
      * graph. Same-source plans run inside the statement through
-     * {@link AggregateBuilder}; a cross-source plan is refused in
-     * {@link #aggregate} with {@code cross-database filters are not supported
-     * yet} until the step that looks matching target keys up and filters the
-     * base table with IN exists.
+     * {@link AggregateBuilder}; cross-source plans are turned into internal
+     * IN filters over their link columns by {@link #aggregate}, which looks
+     * the matching target keys up in the other database first.
      */
     private List<ResolvedFilter> resolveRelatedFilters(String source, EntityModel model,
                                                        AggregateSpec spec) {

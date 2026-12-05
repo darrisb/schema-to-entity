@@ -42,6 +42,9 @@ public final class SelectBuilder {
      */
     private static final char LIKE_ESCAPE = '!';
 
+    /** Maximum bound keys per IN chunk of an internal cross-database filter (RF-004). */
+    private static final int IN_CHUNK_SIZE = 500;
+
     private final DatabaseType databaseType;
     private final String catalog;
     private final String schema;
@@ -114,7 +117,9 @@ public final class SelectBuilder {
         return new SqlStatement(sql.toString(), parameters);
     }
 
-    /** Builds an internal, schema-validated SELECT using bound IN values. */
+    /**
+     * Builds an internal, schema-validated SELECT using bound IN values.
+     */
     public SqlStatement selectIn(EntityModel entity, String column, List<?> values) {
         Objects.requireNonNull(entity, "entity");
         Objects.requireNonNull(values, "values");
@@ -129,6 +134,36 @@ public final class SelectBuilder {
                 + " FROM " + qualifiedTable(entity)
                 + " WHERE " + quote(resolved) + " IN (" + placeholders + ")";
         return new SqlStatement(sql, new ArrayList<>(values));
+    }
+
+    /**
+     * RF-004: builds the internal distinct-key lookup that runs on the target
+     * side of a cross-database related filter: {@code SELECT DISTINCT key
+     * FROM target WHERE <conditions>} with the link's filters ANDed together
+     * through the same {@link #condition} vocabulary normal filters use, so
+     * every value binds exactly as it would on a base query. The conditions
+     * read the target table directly — not through a {@code LEFT JOIN} — so
+     * a {@code neq} keeps its plain {@code <>} meaning here, and callers cap
+     * the rows. Identifiers come from the cached schema; this is a read-only
+     * SELECT.
+     */
+    public SqlStatement selectMatchingKeys(EntityModel entity, String keyColumn,
+                                           List<FilterCondition> conditions) {
+        Objects.requireNonNull(entity, "entity");
+        Objects.requireNonNull(conditions, "conditions");
+        List<Object> parameters = new ArrayList<>();
+        List<String> clauses = new ArrayList<>(conditions.size());
+        for (FilterCondition condition : conditions) {
+            clauses.add(condition(condition.reference(), condition.operator(),
+                    condition.value(), parameters));
+        }
+        StringBuilder sql = new StringBuilder("SELECT DISTINCT ")
+                .append(quote(resolveColumn(entity, keyColumn)))
+                .append(" FROM ").append(qualifiedTable(entity));
+        if (!clauses.isEmpty()) {
+            sql.append(" WHERE ").append(String.join(" AND ", clauses));
+        }
+        return new SqlStatement(sql.toString(), parameters);
     }
 
     /**
@@ -247,7 +282,10 @@ public final class SelectBuilder {
      * row-query clause above and the joined conditions of related aggregate
      * filters share this method, so an operator reads identically everywhere;
      * only the joined {@code neq} is extended above with an {@code OR ... IS
-     * NULL} to keep rows whose {@code LEFT JOIN} missed.
+     * NULL} to keep rows whose {@code LEFT JOIN} missed. The internal
+     * {@code in} operator (RF-004) binds its list of looked-up keys; no
+     * request parameter can reach it, because the parsers' operator
+     * vocabularies do not name it.
      */
     String condition(String reference, String operator, Object value, List<Object> parameters) {
         return switch (operator) {
@@ -260,8 +298,34 @@ public final class SelectBuilder {
             case "contains" -> bind("LOWER(" + reference + ") LIKE LOWER(?) ESCAPE '"
                     + LIKE_ESCAPE + "'", "%" + escapeLike((String) value) + "%", parameters);
             case "isnull" -> reference + (Boolean.TRUE.equals(value) ? " IS NULL" : " IS NOT NULL");
+            case "in" -> inCondition(reference, value, parameters);
             default -> throw new IllegalArgumentException("Unknown filter operator '" + operator + "'");
         };
+    }
+
+    /**
+     * RF-004: one internal IN condition binding every looked-up key: chunks
+     * of at most {@value #IN_CHUNK_SIZE} placeholders OR-ed together inside
+     * one parenthesised condition, so the whole key set ANDs into the rest
+     * of the WHERE clause as a single predicate however many chunks the
+     * driver's parameter limit forces.
+     */
+    private String inCondition(String reference, Object value, List<Object> parameters) {
+        if (!(value instanceof List<?> keys) || keys.isEmpty()) {
+            throw new IllegalArgumentException("IN filter needs at least one bound value");
+        }
+        List<String> chunks = new ArrayList<>();
+        for (int from = 0; from < keys.size(); from += IN_CHUNK_SIZE) {
+            List<?> chunk = keys.subList(from, Math.min(from + IN_CHUNK_SIZE, keys.size()));
+            StringBuilder clause = new StringBuilder(reference).append(" IN (");
+            for (int i = 0; i < chunk.size(); i++) {
+                clause.append(i == 0 ? "?" : ", ?");
+                parameters.add(chunk.get(i));
+            }
+            chunks.add(clause.append(')').toString());
+        }
+        return chunks.size() == 1 ? chunks.getFirst()
+                : "(" + String.join(" OR ", chunks) + ")";
     }
 
     private static String bind(String clause, Object value, List<Object> parameters) {
@@ -392,10 +456,12 @@ public final class SelectBuilder {
     }
 
     /**
-     * One filter condition on a joined table's already-quoted column
-     * reference (for example {@code j1."status"}), carrying the lower-cased
-     * filter operator and the converted value, appended to the WHERE clause by
-     * the overload above.
+     * One filter condition on an already-quoted column reference (for example
+     * {@code j1."status"} or a plain {@code "region"}), carrying the
+     * lower-cased filter operator and the converted value — a list of looked-up
+     * keys for the internal {@code in} operator (RF-004). The aggregate
+     * builder's joined list and the cross-database key lookup append these
+     * through the same {@link #condition} vocabulary as every other filter.
      */
     record FilterCondition(String reference, String operator, Object value) {
     }

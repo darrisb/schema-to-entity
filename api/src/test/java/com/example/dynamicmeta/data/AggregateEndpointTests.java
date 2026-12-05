@@ -335,17 +335,28 @@ class AggregateEndpointTests {
     }
 
     @Test
-    void crossSourceRelatedFilterIsRefusedUntilTheLookupStep() throws Exception {
-        // invoices.customer_id links into the crm database: the same-source
-        // join cannot run the condition, and the key lookup comes with the
-        // next step.
+    void crossSourceRelatedFilterLooksMatchingKeysUpInTheOtherDatabase() throws Exception {
+        // RF-004: customers lives in the crm database, so the filter first
+        // reads the west keys {2, 3} there, then narrows the base invoice
+        // query with an IN on customer_id. Hand calculation: invoices 3 and
+        // 4 -> count 1 each, sums 30.00 and 5.00; the east customer's rows,
+        // the missing customer 9 and the null key all drop out.
         mockMvc.perform(get("/api/data/orders/invoices/aggregate")
                         .param("group", "customer_id")
-                        .param("metric", "count")
-                        .param("eq.customer_id->region", "west"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error")
-                        .value("cross-database filters are not supported yet"));
+                        .param("metric", "count,sum:amount")
+                        .param("eq.customer_id->region", "west")
+                        .param("sort", "customer_id"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groups[0]").value("CUSTOMER_ID"))
+                .andExpect(jsonPath("$.metrics[0]").value("count"))
+                .andExpect(jsonPath("$.metrics[1]").value("sum_amount"))
+                .andExpect(jsonPath("$.rows.length()").value(2))
+                .andExpect(jsonPath("$.rows[0].CUSTOMER_ID").value(2))
+                .andExpect(jsonPath("$.rows[0].count").value(1))
+                .andExpect(jsonPath("$.rows[0].sum_amount").value(30.0))
+                .andExpect(jsonPath("$.rows[1].CUSTOMER_ID").value(3))
+                .andExpect(jsonPath("$.rows[1].count").value(1))
+                .andExpect(jsonPath("$.rows[1].sum_amount").value(5.0));
     }
 
     @Test

@@ -36,8 +36,13 @@ import java.util.Set;
  * joined alias in the WHERE clause — reusing the join of a link column that is
  * also grouped, otherwise adding its own {@code LEFT JOIN} the same way groups
  * do — and its value is bound like any other filter; a related {@code neq}
- * additionally keeps rows whose join found no related record. Related filters that
- * arrive unresolved, and cross-source filter plans, are refused here.
+ * additionally keeps rows whose join found no related record. A cross-source
+ * filter plan arrives already run: {@link DataQueryService} looked its matching
+ * target keys up in the other database and carries them as an internal
+ * {@link AggregateSpec.InFilter} (RF-004), which becomes a bound {@code IN} on
+ * the base link column — keys in chunks of at most 500, OR-ed inside one
+ * parenthesised condition. Related filters that arrive unresolved, cross-source
+ * filter plans, and cross-source group plans are refused here.
  */
 public final class AggregateBuilder {
 
@@ -80,8 +85,10 @@ public final class AggregateBuilder {
      * table's alias in the WHERE clause, reusing the join of a link column that
      * is also grouped and adding its own {@code LEFT JOIN} otherwise, exactly as
      * groups do. Values are bound parameters. A cross-source filter plan is
-     * refused here for {@link DataQueryService} to run in two steps once
-     * cross-source filtering exists.
+     * refused here: the service has already looked its target keys up in the
+     * other database (RF-004) and hands the result in as an internal
+     * {@link AggregateSpec.InFilter} on the spec, which binds onto the base
+     * link column as the statement's {@code IN} condition.
      */
     public SqlStatement aggregate(EntityModel entity, AggregateSpec spec,
                                   List<ResolvedGroup> resolved, List<ResolvedFilter> filters) {
@@ -179,9 +186,11 @@ public final class AggregateBuilder {
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(resolved, "resolved");
         Objects.requireNonNull(filters, "filters");
-        if (!spec.relatedFilters().isEmpty() && filters.isEmpty()) {
+        if (!spec.relatedFilters().isEmpty() && filters.isEmpty()
+                && spec.internalInFilters().isEmpty()) {
             // RF-001 parses related filters; only a caller that hands the
-            // resolved plans along may run one through here.
+            // resolved plans along — or, for a cross-source link, the internal
+            // IN filter its key lookup produced (RF-004) — may run one here.
             throw new IllegalArgumentException(
                     "Filtering by a related table is not supported yet");
         }
@@ -229,6 +238,18 @@ public final class AggregateBuilder {
         }
 
         String baseAlias = joins.isEmpty() ? "" : "b.";
+
+        // RF-004: a cross-source related filter ran as a key lookup in the
+        // other database; the base query narrows to those keys with an
+        // internal IN filter on its link column, qualified like every other
+        // base column once a join exists. The chunked, parenthesised OR of
+        // the bound keys is rendered by SelectBuilder's shared vocabulary.
+        for (AggregateSpec.InFilter in : spec.internalInFilters()) {
+            String linkColumn = sql.resolveColumn(entity, in.column());
+            conditions.add(new SelectBuilder.FilterCondition(
+                    baseAlias + sql.quote(linkColumn), "in", in.values()));
+        }
+
         List<GroupTerm> groups = new ArrayList<>(resolved.size());
         for (ResolvedGroup plan : resolved) {
             AggregateSpec.Group group = plan.group();
