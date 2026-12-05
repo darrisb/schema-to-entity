@@ -51,6 +51,15 @@ schema-to-entity:
   graph-enabled: true
   # The MCP server and the starter's LLM services share this switch.
   llm-enabled: ${SCHEMA_TO_ENTITY_LLM_ENABLED:true}
+  # Ask-a-question dashboards (opt-in in the starter, on here so the demo
+  # works). The LLM is any OpenAI-compatible chat completions server
+  # (llama.cpp, vLLM, Ollama, OpenAI); see api/README.md. In Docker the
+  # compose file points this at the host via host.docker.internal.
+  dashboard-enabled: ${SCHEMA_TO_ENTITY_DASHBOARD_ENABLED:true}
+  dashboard-llm-url: ${DASHBOARD_LLM_URL:http://localhost:8080/v1}
+  dashboard-llm-model: ${DASHBOARD_LLM_MODEL:}
+  # Only ever read from the environment; no key value is stored in this file.
+  dashboard-llm-api-key: ${DASHBOARD_LLM_API_KEY:}
   # JSON file keeping the graph's overlay edits — labels, relationship
   # decisions, manual relationships. The only file the starter writes
   # itself; rediscovery never wipes it. A local file, so it is not shared
