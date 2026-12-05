@@ -99,8 +99,21 @@ function tableColumn(field: string): { field: string; label: string } {
   return { field, label: field };
 }
 
-/** Grouping thousands separators, at most two decimals, no forced trailing zeros. */
+/** Grouping thousands separators, no decimals for whole numbers. */
 const FACT_NUMBER_FORMAT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+
+/** Grouping with two decimals kept for fractional values: 2104331.2 -> '2,104,331.20'. */
+const FACT_DECIMAL_FORMAT = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/** One fact value: fractional values keep two decimals, whole numbers none. */
+function factValue(value: number): string {
+  return Number.isInteger(value)
+    ? FACT_NUMBER_FORMAT.format(value)
+    : FACT_DECIMAL_FORMAT.format(value);
+}
 
 /**
  * The reader-facing name of a fact: WidgetFacts names facts after their
@@ -135,9 +148,9 @@ function factLabel(name: string): string {
   return name.replace(/_/g, " ");
 }
 
-/** One fact line: "Highest: Mar 2026 — 2,104,331.2", label omitted when none. */
+/** One fact line: "Highest: Mar 2026 — 2,104,331.20", label omitted when none. */
 function factLine(fact: WidgetFact): string {
-  const value = FACT_NUMBER_FORMAT.format(fact.value);
+  const value = factValue(fact.value);
   return fact.label === null
     ? `${factLabel(fact.name)}: ${value}`
     : `${factLabel(fact.name)}: ${fact.label} — ${value}`;

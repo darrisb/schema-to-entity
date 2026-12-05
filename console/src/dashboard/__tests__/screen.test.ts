@@ -464,7 +464,7 @@ test("summary text renders under its widget, with a Facts button toggling the fa
   assert.equal(list.hidden, true, "the list starts hidden behind the button");
   assert.deepEqual(
     [...list.querySelectorAll("li")].map((item) => item.textContent),
-    ["Highest: Mar 2026 — 2,104,331.2", "Total: 8,420,000"],
+    ["Highest: Mar 2026 — 2,104,331.20", "Total: 8,420,000"],
     "each fact is one readable line",
   );
 
