@@ -284,6 +284,22 @@ class AggregateBuilderTests {
                 .containsExactly("count", "sum_total");
     }
 
+    @Test
+    void relatedGroupsAreRejectedUntilLinkingIsImplemented() {
+        AggregateSpec spec = new AggregateSpec(
+                List.of(new AggregateSpec.Group("STATUS", "name", null)),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null);
+        AggregateBuilder builder = new AggregateBuilder(DatabaseType.POSTGRESQL);
+
+        assertThatThrownBy(() -> builder.aggregate(ORDERS, spec))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Grouping by a related table is not supported yet");
+        assertThatThrownBy(() -> builder.metricAliases(ORDERS, spec))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Grouping by a related table is not supported yet");
+    }
+
     private static AggregateSpec bucketSpec(DateBucket bucket, AggregateSpec.Sort sort) {
         return new AggregateSpec(List.of(new AggregateSpec.Group("created_at", bucket)),
                 List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),

@@ -88,6 +88,12 @@ public final class AggregateBuilder {
     }
 
     private List<ResolvedGroup> resolveGroups(EntityModel entity, AggregateSpec spec) {
+        for (AggregateSpec.Group group : spec.groupBy()) {
+            if (group.relatedColumn() != null) {
+                throw new IllegalArgumentException(
+                        "Grouping by a related table is not supported yet");
+            }
+        }
         return spec.groupBy().stream()
                 .map(group -> new ResolvedGroup(
                         sql.resolveColumn(entity, group.column()), group.bucket()))

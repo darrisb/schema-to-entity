@@ -39,23 +39,40 @@ public record AggregateSpec(
     }
 
     /**
-     * One grouping target: a schema-resolved column with an optional date
-     * bucket. A null {@code bucket} means group by the plain column.
+     * One grouping target: a schema-resolved column of the base entity with
+     * an optional date bucket, plus an optional {@code relatedColumn} naming
+     * a column of a linked table reached through that column (for example
+     * {@code department_id->name}). A null {@code bucket} means group by the
+     * plain column; a null {@code relatedColumn} means the group reads the
+     * base entity's own column.
      */
-    public record Group(String column, DateBucket bucket) {
+    public record Group(String column, String relatedColumn, DateBucket bucket) {
 
         public Group {
             column = Objects.requireNonNull(column, "group column");
         }
 
+        /** A group over the base entity's own column. */
+        public Group(String column, DateBucket bucket) {
+            this(column, null, bucket);
+        }
+
         /**
-         * Name this group contributes to the result: the column when no
-         * bucket was requested, otherwise {@code column_bucket} with the
-         * bucket in lower case (for example {@code created_at_month}).
+         * Name this group contributes to the result: the column, plus the
+         * lower-cased related column for a linked-table group, plus
+         * {@code _bucket} with the bucket in lower case when one was
+         * requested (for example {@code department_id_name} or
+         * {@code order_id_order_date_month}).
          */
         public String outputName() {
-            return bucket == null ? column
-                    : column + "_" + bucket.name().toLowerCase(Locale.ROOT);
+            StringBuilder name = new StringBuilder(column);
+            if (relatedColumn != null) {
+                name.append('_').append(relatedColumn.toLowerCase(Locale.ROOT));
+            }
+            if (bucket != null) {
+                name.append('_').append(bucket.name().toLowerCase(Locale.ROOT));
+            }
+            return name.toString();
         }
     }
 

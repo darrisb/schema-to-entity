@@ -21,6 +21,12 @@ class AggregateParameterParserTests {
             new ColumnModel("release.desc", "varchar(200)", ColumnCategory.TEXT, true),
             new ColumnModel("version", "varchar(20)", ColumnCategory.TEXT, true)), List.of());
 
+    private static final EntityModel EXPENSES = new EntityModel("expenses", "table", List.of(
+            new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("amount", "numeric(12,2)", ColumnCategory.NUMBER, true),
+            new ColumnModel("department_id", "bigint", ColumnCategory.NUMBER, true),
+            new ColumnModel("order_id", "bigint", ColumnCategory.NUMBER, true)), List.of());
+
     private final AggregateParameterParser parser =
             new AggregateParameterParser(new QueryParameterParser(20, 200));
 
@@ -104,6 +110,100 @@ class AggregateParameterParserTests {
     }
 
     @Test
+    void relatedGroupParsesToBaseAndRelatedColumns() {
+        AggregateSpec spec = parseRelated("department_id->name");
+
+        assertThat(spec.groupBy()).singleElement().satisfies(group -> {
+            assertThat(group.column()).isEqualTo("department_id");
+            assertThat(group.relatedColumn()).isEqualTo("name");
+            assertThat(group.bucket()).isNull();
+            assertThat(group.outputName()).isEqualTo("department_id_name");
+        });
+    }
+
+    @Test
+    void relatedGroupWithBucketParsesWithTheBucketUnvalidated() {
+        AggregateSpec spec = parseRelated("order_id->order_date:month");
+
+        assertThat(spec.groupBy()).singleElement().satisfies(group -> {
+            assertThat(group.column()).isEqualTo("order_id");
+            assertThat(group.relatedColumn()).isEqualTo("order_date");
+            assertThat(group.bucket()).isEqualTo(DateBucket.MONTH);
+            assertThat(group.outputName()).isEqualTo("order_id_order_date_month");
+        });
+
+        // The target column belongs to another entity, so even a bucket on a
+        // text target column passes parsing; validity is checked at resolve.
+        assertThat(parseRelated("department_id->name:month").groupBy().getFirst().bucket())
+                .isEqualTo(DateBucket.MONTH);
+    }
+
+    @Test
+    void relatedGroupResolvesTheBaseColumnCaseInsensitively() {
+        AggregateSpec spec = parseRelated("DEPARTMENT_ID->Name");
+
+        assertThat(spec.groupBy()).singleElement().satisfies(group -> {
+            assertThat(group.column()).isEqualTo("department_id");
+            assertThat(group.relatedColumn()).isEqualTo("Name");
+            assertThat(group.outputName()).isEqualTo("department_id_name");
+        });
+    }
+
+    @Test
+    void relatedGroupOnlyChecksThatTheBaseColumnExists() {
+        assertThatThrownBy(() -> parseRelated("nope->name"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown column 'nope'");
+    }
+
+    @Test
+    void doubleArrowAndEmptyPartsAreRejected() {
+        assertThatThrownBy(() -> parseRelated("a->b->c"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid group 'a->b->c'");
+        assertThatThrownBy(() -> parseRelated("department_id->"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid group 'department_id->'");
+        assertThatThrownBy(() -> parseRelated("->name"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid group '->name'");
+        assertThatThrownBy(() -> parseRelated("department_id->name:"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid group 'department_id->name:'");
+    }
+
+    @Test
+    void whitespaceAndMisplacedBucketInRelatedGroupsAreRejected() {
+        assertThatThrownBy(() -> parseRelated("dept id->name"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid group 'dept id->name'");
+        assertThatThrownBy(() -> parseRelated("department_id->dept name"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid group 'department_id->dept name'");
+        assertThatThrownBy(() -> parseRelated("amount:sum->name"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid group 'amount:sum->name'");
+    }
+
+    @Test
+    void relatedGroupBucketNameMustStillBeKnown() {
+        assertThatThrownBy(() -> parseRelated("order_id->order_date:week"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Unknown date bucket 'week'; use day, month, quarter or year");
+    }
+
+    @Test
+    void sortCanSelectARelatedGroupByItsOutputName() {
+        AggregateSpec spec = parser.parse(EXPENSES, Map.of(
+                "group", List.of("department_id->name"),
+                "metric", List.of("count"),
+                "sort", List.of("-department_id_name")));
+
+        assertThat(spec.sort().column()).isEqualTo("department_id_name");
+        assertThat(spec.sort().direction()).isEqualTo(QuerySpec.Direction.DESC);
+    }
+
+    @Test
     void bucketSortSuffixReachesSqlAsDescendingOrderOnBucketOutputName() {
         AggregateSpec spec = parseSorted("created_at:month", "created_at_month.desc");
 
@@ -164,6 +264,12 @@ class AggregateParameterParserTests {
 
     private AggregateSpec parse(String group) {
         return parser.parse(SALES, Map.of(
+                "group", List.of(group),
+                "metric", List.of("count")));
+    }
+
+    private AggregateSpec parseRelated(String group) {
+        return parser.parse(EXPENSES, Map.of(
                 "group", List.of(group),
                 "metric", List.of("count")));
     }
