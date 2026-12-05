@@ -14,9 +14,16 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.time.Clock;
+
 import com.example.dynamicmeta.connection.ConnectionPolicy;
 import com.example.dynamicmeta.connection.ConnectionStringParser;
 import com.example.dynamicmeta.connection.JdbcConnectionFactory;
+import com.example.dynamicmeta.dashboard.DashboardController;
+import com.example.dynamicmeta.dashboard.DashboardGenerator;
+import com.example.dynamicmeta.dashboard.DashboardPrompt;
+import com.example.dynamicmeta.dashboard.DashboardSpecValidator;
+import com.example.dynamicmeta.dashboard.LlmChatClient;
 import com.example.dynamicmeta.data.DataController;
 import com.example.dynamicmeta.data.DataCorsConfiguration;
 import com.example.dynamicmeta.data.DataQueryService;
@@ -296,6 +303,57 @@ public class SchemaToEntityAutoConfiguration {
             DriftController driftController(DriftService driftService,
                     SourceRegistry sourceRegistry, OverlayStore overlayStore) {
                 return new DriftController(driftService, sourceRegistry, overlayStore);
+            }
+
+            /**
+             * DB-005: ask a question, get a dashboard. The generation needs
+             * the schema summary the LLM feature registers (the prompt lists
+             * every source), the cached schemas the data API validates
+             * against — both already required by this configuration — and the
+             * chat client, so it is additionally registered by
+             * {@code dashboard-enabled}, which is off by default like every
+             * LLM feature.
+             */
+            @Configuration(proxyBeanMethods = false)
+            @ConditionalOnProperty(prefix = "schema-to-entity", name = "dashboard-enabled",
+                    havingValue = "true")
+            @ConditionalOnProperty(prefix = "schema-to-entity", name = "llm-enabled",
+                    havingValue = "true")
+            static class DashboardConfiguration {
+
+                @Bean
+                @ConditionalOnMissingBean
+                DashboardSpecValidator dashboardSpecValidator(SchemaCache schemaCache,
+                        QueryParameterParser queryParameterParser) {
+                    return new DashboardSpecValidator(schemaCache, queryParameterParser);
+                }
+
+                @Bean
+                @ConditionalOnMissingBean
+                LlmChatClient llmChatClient(SchemaToEntityProperties properties) {
+                    return new LlmChatClient(properties);
+                }
+
+                @Bean
+                @ConditionalOnMissingBean
+                DashboardPrompt dashboardPrompt(SchemaSummary schemaSummary) {
+                    return new DashboardPrompt(schemaSummary, Clock.systemUTC());
+                }
+
+                @Bean
+                @ConditionalOnMissingBean
+                DashboardGenerator dashboardGenerator(LlmChatClient llmChatClient,
+                        DashboardPrompt dashboardPrompt,
+                        DashboardSpecValidator dashboardSpecValidator) {
+                    return new DashboardGenerator(llmChatClient, dashboardPrompt,
+                            dashboardSpecValidator);
+                }
+
+                @Bean
+                @ConditionalOnMissingBean
+                DashboardController dashboardController(DashboardGenerator dashboardGenerator) {
+                    return new DashboardController(dashboardGenerator);
+                }
             }
         }
     }
