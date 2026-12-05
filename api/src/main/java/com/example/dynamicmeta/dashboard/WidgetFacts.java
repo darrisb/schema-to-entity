@@ -241,7 +241,12 @@ public final class WidgetFacts {
         }
     }
 
-    /** Reads a row value as a number: numeric types and plain numeric strings, else null. */
+    /**
+     * Reads a row value as a number: numeric types and strings {@code BigDecimal}
+     * itself accepts (plain decimals, a leading sign, scientific notation), else
+     * null; strings with anything numeric does not allow (commas, spaces, words)
+     * stay non-numeric.
+     */
     private static BigDecimal decimal(Object value) {
         if (value instanceof BigDecimal decimal) {
             return decimal;
@@ -256,8 +261,12 @@ public final class WidgetFacts {
                 return null;
             }
         }
-        if (value instanceof String text && text.matches("-?\\d+(\\.\\d+)?")) {
-            return new BigDecimal(text);
+        if (value instanceof String text) {
+            try {
+                return new BigDecimal(text);
+            } catch (NumberFormatException notNumeric) {
+                return null;
+            }
         }
         return null;
     }

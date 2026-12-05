@@ -186,6 +186,23 @@ class WidgetFactsTests {
     }
 
     @Test
+    void numericStringsAcceptAllBigDecimalForms() {
+        List<Fact> facts = WidgetFacts.compute(
+                widget("bar-chart", "status", List.of("sum_amount")),
+                List.of(row("status", "a", "sum_amount", "1E+3"),
+                        row("status", "b", "sum_amount", "+4.5"),
+                        row("status", "c", "sum_amount", ".25"),
+                        row("status", "d", "sum_amount", "1,000"),
+                        row("status", "e", "sum_amount", " 7 ")));
+        // scientific notation, leading plus and leading dot read as numbers;
+        // thousands separators and surrounding spaces stay non-numeric
+        assertFact(facts, "sum_amount_total", null, "1004.75");
+        assertFact(facts, "sum_amount_points", null, "3");
+        assertFact(facts, "sum_amount_highest", "a", "1000");
+        assertFact(facts, "sum_amount_lowest", "c", "0.25");
+    }
+
+    @Test
     void chartsWithoutAnyNumberAndOtherTypesProduceNoFacts() {
         assertThat(WidgetFacts.compute(
                 widget("line-chart", "created_at_month", List.of("sum_amount")),
