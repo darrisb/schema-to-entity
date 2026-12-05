@@ -135,6 +135,8 @@ export interface DashboardWidget {
   id: string;
   type: DashboardWidgetType;
   title: string;
+  /** Plain-language note on what the widget measures and which rows it includes. */
+  description: string | null;
   /** "source:entity", lower-cased, as the data endpoints address it. */
   entity: string;
   groupBy: string[];

@@ -201,6 +201,12 @@ main {
   gap: 0.9rem;
 }
 
+/* The widget's plain-language description under the card title; the muted
+   colour itself comes from ui-text's color attribute. */
+.widget-description {
+  margin-bottom: 0.6rem;
+}
+
 .widget-query {
   margin-top: 0.6rem;
   padding: 0.4rem 0.6rem;

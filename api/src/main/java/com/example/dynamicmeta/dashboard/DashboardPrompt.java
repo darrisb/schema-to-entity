@@ -25,6 +25,7 @@ public final class DashboardPrompt {
               "title": "Revenue overview",
               "widgets": [
                 { "id": "w1", "type": "kpi" | "bar-chart" | "line-chart" | "table", "title": "Revenue by month",
+                  "description": "Paid invoices only, cancelled orders excluded",
                   "entity": "billing:invoices",
                   "groupBy": ["created_at:month"],
                   "metrics": ["sum:amount", "count"],
@@ -45,6 +46,9 @@ public final class DashboardPrompt {
             Return only one JSON object, no prose, no code fences.
             Use only entities, columns and relationships listed below.
             Never invent numbers.
+            Give every widget a description of one or two sentences saying what it \
+            measures and which rows are included or excluded (for example cancelled \
+            orders excluded). Do not put numbers in descriptions.
             Prefer line-chart for values over time, bar-chart for comparing \
             categories, kpi for single totals, table for lists.
             Use date buckets (column:month) for time questions.

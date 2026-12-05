@@ -23,6 +23,7 @@ function makeWidget(patch: WidgetPatch): DashboardWidget {
     id: "w1",
     type: "kpi",
     title: "Widget",
+    description: null,
     entity: "demo:users",
     groupBy: [],
     metrics: [],
@@ -153,4 +154,28 @@ test("the widget card wraps the widget with a Show query toggle", () => {
   assert.equal(line.hidden, false, "clicking the button shows the query");
   button.click();
   assert.equal(line.hidden, true, "clicking again hides the query");
+});
+
+test("the card shows the widget description as muted ui-text under the title", () => {
+  const card = createWidgetCard(
+    makeWidget({ description: "Paid invoices only; cancelled orders excluded." }),
+  );
+
+  const text = card.querySelector<HTMLElement>("ui-text.widget-description");
+  assert.ok(text, "the description line is on the card");
+  assert.equal(card.firstElementChild, text, "the description comes right after the card title");
+  assert.equal(text.getAttribute("color"), "var(--console-text-muted)");
+  // ui-text renders its content attribute with textContent, never as HTML.
+  assert.equal(
+    text.shadowRoot?.querySelector('[part="text"]')?.textContent,
+    "Paid invoices only; cancelled orders excluded.",
+  );
+});
+
+test("the card omits the description when the spec has none or a blank one", () => {
+  for (const description of [null, "", "   "]) {
+    const card = createWidgetCard(makeWidget({ description }));
+    assert.equal(card.querySelector("ui-text.widget-description"), null);
+    assert.equal(card.firstElementChild?.tagName, "UI-KPI");
+  }
 });

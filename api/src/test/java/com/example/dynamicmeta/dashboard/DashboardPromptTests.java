@@ -111,6 +111,20 @@ class DashboardPromptTests {
     }
 
     @Test
+    void systemTextCarriesTheDescriptionRule() {
+        String system = prompt.systemText();
+
+        // Every widget carries a description field in the example spec, and
+        // the rules say what it must say and must not contain.
+        assertThat(system)
+                .contains("\"description\":")
+                .contains("Give every widget a description of one or two sentences saying "
+                        + "what it measures and which rows are included or excluded (for "
+                        + "example cancelled orders excluded). Do not put numbers in "
+                        + "descriptions.");
+    }
+
+    @Test
     void summaryListsUsableLinksWithTheirTargetColumns() {
         String system = prompt.systemText();
 

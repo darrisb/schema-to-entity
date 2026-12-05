@@ -42,6 +42,7 @@ import com.example.dynamicmeta.data.SourceSchema;
 public final class DashboardSpecValidator {
 
     private static final int MAX_TITLE_LENGTH = 120;
+    private static final int MAX_DESCRIPTION_LENGTH = 300;
     private static final int MAX_WIDGETS = 8;
     private static final Pattern ID_PATTERN = Pattern.compile("[a-z0-9_-]{1,32}");
     /**
@@ -361,6 +362,7 @@ public final class DashboardSpecValidator {
     private static void validateWidget(DashboardWidget widget, String prefix, List<String> errors) {
         validateType(widget.type(), prefix, errors);
         validateWidgetTitle(widget.title(), prefix, errors);
+        validateDescription(widget.description(), prefix, errors);
         validateFormat(widget.format(), prefix, errors);
         validateLimit(widget.limit(), prefix, errors);
         if (widget.filters().size() > MAX_FILTERS) {
@@ -403,6 +405,18 @@ public final class DashboardSpecValidator {
         } else if (title.length() > MAX_TITLE_LENGTH) {
             errors.add(prefix + ": title must be at most " + MAX_TITLE_LENGTH + " characters, found "
                     + title.length());
+        }
+    }
+
+    /**
+     * Descriptions are optional plain-language text, so only their length is
+     * checked: null, blank and at most 300 characters are all acceptable.
+     */
+    private static void validateDescription(String description, String prefix,
+                                            List<String> errors) {
+        if (description != null && description.length() > MAX_DESCRIPTION_LENGTH) {
+            errors.add(prefix + ": description must be at most " + MAX_DESCRIPTION_LENGTH
+                    + " characters, found " + description.length());
         }
     }
 

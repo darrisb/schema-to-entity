@@ -11,13 +11,16 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
  * One widget of a dashboard spec. All list and map values are optional in the
  * JSON and become empty collections here; the meaning of each field depends on
  * the widget {@link #TYPE_KPI type} and is validated later, before any query
- * runs.
+ * runs. The {@link #description()} is optional plain-language text the LLM
+ * writes with the spec — what the widget measures and which rows it includes —
+ * and is null when the spec carries none.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record DashboardWidget(
         String id,
         String type,
         String title,
+        String description,
         String entity,
         List<String> groupBy,
         List<String> metrics,
@@ -44,6 +47,27 @@ public record DashboardWidget(
         filters = copyOf(filters);
         fields = orEmpty(fields);
         y = orEmpty(y);
+    }
+
+    /**
+     * Creates a widget without a description: the same components as the
+     * canonical constructor with {@code description} left null.
+     */
+    public DashboardWidget(String id,
+                           String type,
+                           String title,
+                           String entity,
+                           List<String> groupBy,
+                           List<String> metrics,
+                           Map<String, String> filters,
+                           List<String> fields,
+                           String sort,
+                           Integer limit,
+                           String x,
+                           List<String> y,
+                           String format) {
+        this(id, type, title, null, entity, groupBy, metrics, filters, fields, sort, limit, x, y,
+                format);
     }
 
     private static List<String> orEmpty(List<String> source) {

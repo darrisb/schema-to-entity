@@ -11,8 +11,10 @@
  *
  * createWidgetCard wraps one widget in a ui-card with a 'Show query'
  * ui-button that toggles a small text line carrying widgetUrl(widget), so a
- * user can see the read-only query behind each tile. All text reaches the
- * DOM through textContent / attribute values; nothing is ever innerHTML'd.
+ * user can see the read-only query behind each tile. When the spec gives the
+ * widget a description it is shown under the card title as a muted ui-text,
+ * and omitted when empty. All text reaches the DOM through textContent /
+ * attribute values; nothing is ever innerHTML'd.
  */
 
 import type { DashboardWidget } from "../api/types.js";
@@ -89,6 +91,22 @@ function tableColumn(field: string): { field: string; label: string } {
 }
 
 /**
+ * The widget's plain-language description as a muted ui-text, or null when
+ * the spec carries none: placed first inside the card, it shows under the
+ * card title. ui-text renders the content with textContent, never HTML.
+ */
+function descriptionText(widget: DashboardWidget): HTMLElement | null {
+  if (widget.description === null || widget.description.trim() === "") {
+    return null;
+  }
+  const text = document.createElement("ui-text");
+  text.className = "widget-description";
+  text.setAttribute("color", "var(--console-text-muted)");
+  text.setAttribute("content", widget.description);
+  return text;
+}
+
+/**
  * The ui-card of one widget: the widget element, a 'Show query' button and
  * the hidden query line it toggles. Returns the card so the screen can place
  * it in the grid and load the widget's data through it.
@@ -111,6 +129,10 @@ export function createWidgetCard(widget: DashboardWidget): HTMLElement {
     queryLine.hidden = !queryLine.hidden;
   });
 
+  const description = descriptionText(widget);
+  if (description !== null) {
+    card.appendChild(description);
+  }
   card.appendChild(createWidget(widget));
   card.appendChild(queryButton);
   card.appendChild(queryLine);
