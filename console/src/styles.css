@@ -106,6 +106,13 @@ main {
   margin-top: 0.35rem;
 }
 
+/* CV-002: the status and origin badges above each relationship card. */
+.relationship-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
 .relationship-actions {
   display: flex;
   flex-wrap: wrap;
@@ -302,27 +309,11 @@ main {
   margin-top: 0.35rem;
 }
 
+/* CV-002: the severity heading is a ui-badge whose tone carries the colour
+   (breaking danger, review warning, additive neutral), so the row only
+   spaces it — the old text hues are gone with the plain heading. */
 .drift-severity {
   margin-top: 0.85rem;
-  font-size: 0.8rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: var(--console-text-muted);
-}
-
-/* Severity keeps colour because it carries meaning; the hues come from the
-   neutral theme's tokens so they stay readable in dark mode. */
-[data-severity="BREAKING"] {
-  color: var(--ui-color-danger, #b91c1c);
-}
-
-[data-severity="REVIEW"] {
-  color: var(--ui-color-warning, #b45309);
-}
-
-[data-severity="ADDITIVE"] {
-  color: var(--ui-color-success, #15803d);
 }
 
 .drift-actions {

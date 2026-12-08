@@ -1,5 +1,5 @@
 /**
- * CN-005: controller for the links screen.
+ * CN-005 / CV-002: controller for the links screen.
  *
  * Loads the combined document and offers two things: a form that asserts a
  * manual relationship between two columns, and the list of manual links with
@@ -13,8 +13,9 @@
  * Create validates the pair locally first (links/model.ts): a missing side or
  * a same-column link shows the form message and sends no request. A request
  * that does go out and fails shows the server's ApiError message in the screen
- * error area instead. A success reloads the document — the new manual link
- * appears in the list — and Create additionally resets the form; Remove
+ * error area instead. A success toasts through the injected feedback (errors
+ * stay inline) and reloads the document — the new manual link appears in the
+ * list — and Create additionally resets the form; Remove
  * reloads but keeps the current selections so several links can be built
  * without re-picking the same entities; a reload rebuilds a filled side from
  * the fresh document, dropping a vanished column or a whole side whose entity
@@ -24,6 +25,7 @@
  */
 
 import { ApiError, type ApiClient } from "../api/client.js";
+import { screenFeedback, type ScreenFeedback } from "../feedback.js";
 import type { GraphRelationship, SchemaGraph } from "../api/types.js";
 import { summary } from "../relationships/model.js";
 import {
@@ -44,13 +46,15 @@ interface DropdownElement extends HTMLElement {
 }
 
 /**
- * Builds the links screen inside container, fetching through client. Returns
- * a function resolving once all screen work started so far (load, Create or
- * a Remove) has finished rendering.
+ * Builds the links screen inside container, fetching through client. feedback
+ * carries the success toasts and defaults to the real dialog/toast helpers so
+ * tests can inject a recorder. Returns a function resolving once all screen
+ * work started so far (load, Create or a Remove) has finished rendering.
  */
 export function startLinks(
   container: HTMLElement,
   client: ApiClient,
+  feedback: ScreenFeedback = screenFeedback,
 ): () => Promise<void> {
   const header = document.createElement("ui-card");
   header.setAttribute("title", "Links");
@@ -298,6 +302,7 @@ export function startLinks(
     create.setAttribute("disabled", "");
     try {
       await client.addManualRelationship(from, to);
+      feedback.notify("Link created");
       await load();
       resetForm();
     } catch (error) {
@@ -312,6 +317,7 @@ export function startLinks(
     button.setAttribute("disabled", "");
     try {
       await client.removeRelationship(id);
+      feedback.notify("Link removed");
       await load();
     } catch (error) {
       showError(error);

@@ -1,33 +1,42 @@
 /**
- * CN-008: controller for the drift screen.
+ * CN-008 / CV-002: controller for the drift screen.
  *
  * Reads every source's drift report (GET /api/graph/drift) and shows one
  * ui-card per source: its status, when it was checked, and — for a changed
- * source — its changes grouped by severity (breaking, review, additive) with
- * the impact line under each. Change and impact wording lives in drift/model.ts;
- * this module only builds elements and wires events, and it never concatenates
- * server values into HTML (ui-text renders its content with textContent).
+ * source — its changes grouped under a ui-badge per severity (breaking
+ * danger, review warning, additive neutral) with the impact line under each.
+ * Change and impact wording lives in drift/model.ts; this module only builds
+ * elements and wires events, and it never concatenates server values into
+ * HTML (ui-text renders its content with textContent).
  *
  * Buttons:
  *  - "Check now" (header) runs a fresh check of every source with
  *    getDrift(true) and re-renders; the first load serves remembered reports
  *    with getDrift(false).
- *  - "Accept as baseline" (a changed card) asks window.confirm first and, only
+ *  - "Accept as baseline" (a changed card) asks the injected feedback's
+ *    confirm dialog first ("Accept new baseline?", default tone) and, only
  *    when confirmed, POSTs the report's currentFingerprint through
- *    acceptDrift, then re-checks with getDrift(true). A cancelled confirm
- *    sends nothing.
+ *    acceptDrift, toasts "Baseline accepted" and re-checks with
+ *    getDrift(true). A declined dialog sends nothing at all.
  *  - "Confirm rename" (each rename candidate) moves the overlay edits with
- *    confirmRename(source, from, to), then re-checks with getDrift(true).
+ *    confirmRename(source, from, to), toasts "Rename confirmed" and
+ *    re-checks with getDrift(true).
  *
  * Report errors follow the labels screen: a failed getDrift is shown in the
  * screen error area, but an ApiError from an accept or rename stays on that
- * source's own card, so the message sits beside the action that produced it.
- * startDrift returns the same pending() accessor as the other screens: it
- * resolves once every started task (load, check, accept, rename) has settled.
+ * source's own card, so the message sits beside the action that produced it
+ * (only successes toast). startDrift returns the same pending() accessor as
+ * the other screens: it resolves once every started task (load, check,
+ * accept, rename) has settled.
  */
 
 import { ApiError, type ApiClient } from "../api/client.js";
-import type { DriftReport, SchemaChange } from "../api/types.js";
+import { screenFeedback, type ScreenFeedback } from "../feedback.js";
+import type {
+  DriftReport,
+  SchemaChange,
+  SchemaChangeSeverity,
+} from "../api/types.js";
 import {
   acceptMessage,
   canAccept,
@@ -42,6 +51,16 @@ import {
   type SeverityGroup,
 } from "./model.js";
 
+/** The ui-badge tones, spelled as the component expects them. */
+type BadgeTone = "neutral" | "success" | "warning" | "danger" | "info";
+
+/** One severity's badge colour: what breaks, what to look at, what only added. */
+const SEVERITY_TONES: Record<SchemaChangeSeverity, BadgeTone> = {
+  BREAKING: "danger",
+  REVIEW: "warning",
+  ADDITIVE: "neutral",
+};
+
 /** The pieces of a source card the action handlers need to reach after an await. */
 interface CardRefs {
   card: HTMLElement;
@@ -50,12 +69,15 @@ interface CardRefs {
 }
 
 /**
- * Builds the drift screen inside container, fetching through client. Returns a
+ * Builds the drift screen inside container, fetching through client. feedback
+ * carries the accept confirm dialog and the success toasts, and defaults to
+ * the real dialog/toast helpers so tests can inject a recorder. Returns a
  * function resolving once all screen work started so far has finished.
  */
 export function startDrift(
   container: HTMLElement,
   client: ApiClient,
+  feedback: ScreenFeedback = screenFeedback,
 ): () => Promise<void> {
   const header = document.createElement("ui-card");
   header.setAttribute("title", "Drift");
@@ -193,11 +215,22 @@ export function startDrift(
         if (accept.hasAttribute("disabled")) {
           return;
         }
-        // Confirmed first: a decline sends nothing at all.
-        if (!window.confirm(acceptMessage(report))) {
-          return;
-        }
-        begin(() => runAction(refs, () => client.acceptDrift(report.source, fingerprint)));
+        begin(async () => {
+          // Confirmed through the dialog first: a decline sends nothing at all.
+          const accepted = await feedback.confirm({
+            heading: "Accept new baseline?",
+            message: acceptMessage(report),
+            tone: "default",
+          });
+          if (!accepted) {
+            return;
+          }
+          await runAction(
+            refs,
+            () => client.acceptDrift(report.source, fingerprint),
+            "Baseline accepted",
+          );
+        });
       });
       refs.buttons.push(accept);
     }
@@ -249,24 +282,32 @@ export function startDrift(
       if (button.hasAttribute("disabled")) {
         return;
       }
-      begin(() => runAction(refs, () => client.confirmRename(report.source, from, to)));
+      begin(() =>
+        runAction(refs, () => client.confirmRename(report.source, from, to), "Rename confirmed"),
+      );
     });
     refs.buttons.push(button);
   }
 
   /**
-   * Runs one card action: disable the card's buttons, send the request, then
-   * re-check with getDrift(true) so the fresh report drives the re-render. A
-   * failure is reported on this card, and the buttons are freed on the exact
-   * nodes the user clicked — if the reload already replaced the card they are
-   * detached and the calls are no-ops, exactly like the labels screen.
+   * Runs one card action: disable the card's buttons, send the request, toast
+   * the success message, then re-check with getDrift(true) so the fresh
+   * report drives the re-render. A failure is reported on this card, and the
+   * buttons are freed on the exact nodes the user clicked — if the reload
+   * already replaced the card they are detached and the calls are no-ops,
+   * exactly like the labels screen.
    */
-  async function runAction(refs: CardRefs, action: () => Promise<unknown>): Promise<void> {
+  async function runAction(
+    refs: CardRefs,
+    action: () => Promise<unknown>,
+    success: string,
+  ): Promise<void> {
     clearError();
     setButtonsEnabled(refs.buttons, false);
     hideCardError(refs);
     try {
       await action();
+      feedback.notify(success);
       await load(true);
       restoreCardIfNotRerendered(refs);
     } catch (error) {
@@ -322,11 +363,16 @@ export function startDrift(
     }
   }
 
+  /** The severity's section heading: one ui-badge in the severity's tone. */
   function severityHeading(group: SeverityGroup): HTMLElement {
     const heading = document.createElement("div");
     heading.className = "drift-severity";
     heading.setAttribute("data-severity", group.severity);
-    heading.textContent = SEVERITY_LABELS[group.severity];
+    const badge = document.createElement("ui-badge");
+    badge.setAttribute("data-badge", "severity");
+    badge.setAttribute("label", SEVERITY_LABELS[group.severity]);
+    badge.setAttribute("tone", SEVERITY_TONES[group.severity]);
+    heading.appendChild(badge);
     return heading;
   }
 

@@ -1,16 +1,35 @@
 /**
- * CN-004: DOM builders for the relationships screen.
+ * CN-004 / CV-002: DOM builders for the relationships screen.
  *
  * renderRelationships lays the four review sections into a container, one
- * ui-card per relationship. The view calls no API and decides nothing: every
- * button hands its relationship id to the RelationshipHandlers the screen
- * passes in. All text reaches the DOM as textContent or attributes, never as
- * parsed HTML, so values from the API cannot inject markup.
+ * ui-card per relationship. Each card carries a status ui-badge in the
+ * review colour of its bucket (proposed warning, confirmed success,
+ * declared neutral, rejected danger) and a neutral outline badge for the
+ * origin, so the state reads at a glance instead of as prose. The view
+ * calls no API and decides nothing: every button hands its relationship id
+ * to the RelationshipHandlers the screen passes in. All text reaches the
+ * DOM as textContent or attributes, never as parsed HTML, so values from
+ * the API cannot inject markup.
  */
 
-import type { GraphRelationship, SchemaGraph } from "../api/types.js";
+import type {
+  GraphRelationship,
+  RelationshipStatus,
+  SchemaGraph,
+} from "../api/types.js";
 import { evidenceText, summary } from "./model.js";
 import type { RelationshipGroups } from "./model.js";
+
+/** The ui-badge tones, spelled as the component expects them. */
+type BadgeTone = "neutral" | "success" | "warning" | "danger" | "info";
+
+/** One relationship card's status pill: label plus review-meaning tone. */
+const STATUS_BADGES: Record<RelationshipStatus, { label: string; tone: BadgeTone }> = {
+  proposed: { label: "Proposed", tone: "warning" },
+  confirmed: { label: "Confirmed", tone: "success" },
+  declared: { label: "Declared", tone: "neutral" },
+  rejected: { label: "Rejected", tone: "danger" },
+};
 
 /** One callback per action a card offers, each given the relationship id. */
 export interface RelationshipHandlers {
@@ -102,7 +121,7 @@ export function setButtonsEnabled(buttons: readonly HTMLElement[], enabled: bool
   }
 }
 
-/** One relationship as a card: summary title, origin, confidence, evidence, actions. */
+/** One relationship as a card: summary title, status/origin badges, evidence, actions. */
 function buildCard(
   relationship: GraphRelationship,
   graph: SchemaGraph,
@@ -112,7 +131,15 @@ function buildCard(
   card.setAttribute("data-relationship-id", relationship.id);
   card.setAttribute("title", summary(relationship, graph));
 
-  card.appendChild(textRow(`Origin: ${relationship.origin}`));
+  const meta = document.createElement("div");
+  meta.className = "relationship-meta";
+  const status = STATUS_BADGES[relationship.status];
+  meta.replaceChildren(
+    badge("status", status.label, status.tone),
+    badge("origin", capitalize(relationship.origin), "neutral", "outline"),
+  );
+  card.appendChild(meta);
+
   if (relationship.confidence !== null) {
     const percent = String(Math.round(relationship.confidence * 100));
     card.appendChild(textRow(`Confidence: ${percent}%`));
@@ -184,4 +211,21 @@ function textRow(content: string): HTMLElement {
   const text = document.createElement("ui-text");
   text.setAttribute("content", content);
   return text;
+}
+
+/** A ui-badge pill; the omitted variant falls back to the component's soft. */
+function badge(name: string, label: string, tone: BadgeTone, variant?: string): HTMLElement {
+  const element = document.createElement("ui-badge");
+  element.setAttribute("data-badge", name);
+  element.setAttribute("label", label);
+  element.setAttribute("tone", tone);
+  if (variant !== undefined) {
+    element.setAttribute("variant", variant);
+  }
+  return element;
+}
+
+/** Wire values arrive lower-cased; badges read better capitalised. */
+function capitalize(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
 }
