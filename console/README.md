@@ -256,7 +256,8 @@ theme tokens — before the first render, so the whole console paints through
 them. The tokens react to a `data-theme` attribute on `<html>`, and
 `src/theme-toggle.ts` owns it: a ghost `ui-button` in the app header labelled
 with the theme it would switch to ("Dark mode" / "Light mode", with an
-`aria-label` saying the same). On load the saved choice is applied, falling
+`aria-label` describing the switch: "Switch to the dark theme" /
+"Switch to the light theme"). On load the saved choice is applied, falling
 back to the system preference (`prefers-color-scheme`); pressing the button
 flips `data-theme` between `light` and `dark` and remembers the choice in
 `localStorage` under `console-theme`. Storage access is wrapped in try/catch,
