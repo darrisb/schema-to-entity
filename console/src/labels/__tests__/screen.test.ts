@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { installDom } from "../../test-support/dom.js";
 import { ApiError, type ApiClient } from "../../api/client.js";
+import type { ScreenFeedback } from "../../feedback.js";
 import type { GraphColumn, GraphEntity, SchemaGraph } from "../../api/types.js";
 import { startLabels } from "../screen.js";
 import type { DropdownOption } from "../../links/model.js";
@@ -138,13 +139,26 @@ function usersLabeled(label: string, description: string): GraphEntity {
   ], label, description);
 }
 
-/** Mounts the screen in a fresh attached container and awaits the first load. */
-async function mount(client: ApiClient): Promise<{ container: HTMLElement; done: () => Promise<void> }> {
+/**
+ * Mounts the screen in a fresh attached container and awaits the first load.
+ * CV-002: a fake feedback records toast messages; confirm always resolves
+ * true (this screen does not confirm), so nothing is awaited on it.
+ */
+async function mount(
+  client: ApiClient,
+): Promise<{ container: HTMLElement; done: () => Promise<void>; notifications: string[] }> {
+  const notifications: string[] = [];
+  const feedback: ScreenFeedback = {
+    confirm: async () => true,
+    notify: (message) => {
+      notifications.push(message);
+    },
+  };
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const done = startLabels(container, client);
+  const done = startLabels(container, client, feedback);
   await done();
-  return { container, done };
+  return { container, done, notifications };
 }
 
 function entityDropdown(container: HTMLElement): ValueHandle {
@@ -268,7 +282,7 @@ test("Save is disabled until a field changes, then calls setLabel and reloads wi
     graphWith([INVOICES, USERS]),
     graphWith([INVOICES, usersLabeled("People", "Registered accounts")]),
   ]);
-  const { container, done } = await mount(fake.client);
+  const { container, done, notifications } = await mount(fake.client);
   await pickUsers(container);
 
   const row = rowCard(container, "demo:users");
@@ -277,6 +291,7 @@ test("Save is disabled until a field changes, then calls setLabel and reloads wi
   assert.ok(save);
   save.click();
   assert.deepEqual(fake.state.sets, [], "an untouched row submits nothing");
+  assert.deepEqual(notifications, [], "an untouched row toasts nothing");
 
   typeInto(inputIn(row, "label"), "People");
   assert.equal(save.hasAttribute("disabled"), false, "a changed field frees Save");
@@ -287,6 +302,7 @@ test("Save is disabled until a field changes, then calls setLabel and reloads wi
   assert.deepEqual(fake.state.sets, [
     { id: "demo:users", label: "People", description: "Registered accounts" },
   ]);
+  assert.deepEqual(notifications, ["Label saved"], "the save toasts once");
   assert.equal(fake.state.graphRequests.length, 2, "the document was re-read after the save");
   // The reload re-rendered: the row shows the saved value and Save is locked again.
   const freshRow = rowCard(container, "demo:users");
@@ -335,7 +351,7 @@ test("Clear calls removeLabel with the row id and reloads with the pick kept", a
     graphWith([USERS]),
     graphWith([usersLabeled("", "") , USERS]),
   ]);
-  const { container, done } = await mount(fake.client);
+  const { container, done, notifications } = await mount(fake.client);
   await pickUsers(container);
 
   const row = rowCard(container, "demo:users");
@@ -344,6 +360,7 @@ test("Clear calls removeLabel with the row id and reloads with the pick kept", a
   await done();
 
   assert.deepEqual(fake.state.removals, ["demo:users"]);
+  assert.deepEqual(notifications, ["Label cleared"], "the clear toasts once");
   assert.equal(fake.state.graphRequests.length, 2, "the screen re-read the document");
   const freshRow = rowCard(container, "demo:users");
   assert.ok(freshRow);
@@ -359,7 +376,7 @@ test("a failed Save shows the server's message next to that row only and does no
       }
     },
   });
-  const { container, done } = await mount(fake.client);
+  const { container, done, notifications } = await mount(fake.client);
   await pickUsers(container);
 
   const row = rowCard(container, "demo:users.username");
@@ -372,6 +389,7 @@ test("a failed Save shows the server's message next to that row only and does no
   assert.ok(error);
   assert.equal(error.hidden, false);
   assert.equal(error.textContent, "label must not be blank");
+  assert.deepEqual(notifications, [], "a failed save toasts nothing");
   // Only the failed row reports; the others stay quiet, and the screen banner too.
   const otherRow = rowCard(container, "demo:users");
   assert.ok(otherRow);

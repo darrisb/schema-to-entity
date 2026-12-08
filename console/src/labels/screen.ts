@@ -25,12 +25,15 @@
  * in the row's own error area, so the message sits next to the row that
  * produced it; only when another row's reload has already replaced that card
  * does the message fall back to the screen error area, since a detached row
- * error would show nothing. Load failures use the screen error area.
+ * error would show nothing. Load failures use the screen error area. A
+ * successful Save or Clear toasts through the injected feedback (errors stay
+ * inline).
  * startLabels returns the same pending() accessor as the other screens:
  * it resolves once every screen task started so far has finished rendering.
  */
 
 import { ApiError, type ApiClient } from "../api/client.js";
+import { screenFeedback, type ScreenFeedback } from "../feedback.js";
 import type { SchemaGraph } from "../api/types.js";
 import { entityOptions } from "../links/model.js";
 import { isDirty, labelChange, labelRows, type LabelRow, type LabelValues } from "./model.js";
@@ -56,13 +59,16 @@ interface RowRefs {
 }
 
 /**
- * Builds the labels screen inside container, fetching through client. Returns
- * a function resolving once all screen work started so far (load, entity
- * picks, saves or clears) has finished rendering.
+ * Builds the labels screen inside container, fetching through client. feedback
+ * carries the success toasts and defaults to the real dialog/toast helpers so
+ * tests can inject a recorder. Returns a function resolving once all screen
+ * work started so far (load, entity picks, saves or clears) has finished
+ * rendering.
  */
 export function startLabels(
   container: HTMLElement,
   client: ApiClient,
+  feedback: ScreenFeedback = screenFeedback,
 ): () => Promise<void> {
   const header = document.createElement("ui-card");
   header.setAttribute("title", "Labels");
@@ -355,6 +361,7 @@ export function startLabels(
     setRowButtonsEnabled(refs, false);
     try {
       await client.setLabel(id, change.label, change.description);
+      feedback.notify("Label saved");
       await load();
       // load() swallows its own failures, so a thrown error is not the only
       // way the rows can survive the reload unchanged.
@@ -373,6 +380,7 @@ export function startLabels(
     setRowButtonsEnabled(refs, false);
     try {
       await client.removeLabel(id);
+      feedback.notify("Label cleared");
       await load();
       restoreRowIfNotRerendered(refs);
     } catch (error) {

@@ -99,6 +99,10 @@ function rowTexts(card: Element): string[] {
   return Array.from(card.querySelectorAll("ui-text")).map((t) => t.getAttribute("content") ?? "");
 }
 
+function badgeIn(card: Element, name: string): HTMLElement | null {
+  return card.querySelector<HTMLElement>(`ui-badge[data-badge="${name}"]`);
+}
+
 function cardIn(container: HTMLElement, key: string, id: string): HTMLElement {
   const card = container.querySelector<HTMLElement>(
     `[data-section="${key}"] ui-card[data-relationship-id="${id}"]`,
@@ -135,11 +139,8 @@ test("proposed cards carry summary, origin, confidence and evidence and Confirm/
 
   const card = cardIn(container, "proposed", PROPOSED_ID);
   assert.equal(card.getAttribute("title"), "billing · invoices.user_id → demo · users.id");
-  assert.deepEqual(rowTexts(card), [
-    "Origin: inferred",
-    "Confidence: 80%",
-    "Evidence: column name match, key name match",
-  ]);
+  // CV-002: the origin is now a badge, so the text rows are just the rest.
+  assert.deepEqual(rowTexts(card), ["Confidence: 80%", "Evidence: column name match, key name match"]);
   assert.deepEqual(buttonLabels(card), ["Confirm", "Reject"]);
 
   // The rows are upgraded components: the text really renders, via textContent.
@@ -149,9 +150,41 @@ test("proposed cards carry summary, origin, confidence and evidence and Confirm/
 
 test("confidence and evidence are shown only when present", () => {
   const container = render(emptyGroups({ proposed: [relationship(PROPOSED_ID, "proposed")] }));
-  assert.deepEqual(rowTexts(cardIn(container, "proposed", PROPOSED_ID)), [
-    "Origin: inferred",
-  ]);
+  assert.deepEqual(rowTexts(cardIn(container, "proposed", PROPOSED_ID)), []);
+});
+
+test("every card carries a status badge in its review tone and a neutral outline origin badge", () => {
+  const container = render(
+    emptyGroups({
+      proposed: [relationship(PROPOSED_ID, "proposed", "inferred")],
+      confirmed: [relationship("a:b.a->c:y.id", "confirmed", "manual")],
+      declared: [relationship(DECLARED_ID, "declared", "declared")],
+      rejected: [relationship("z:q.r->c:y.id", "rejected", "inferred")],
+    }),
+  );
+
+  const cases: Array<[string, string, string, string, string]> = [
+    ["proposed", PROPOSED_ID, "Proposed", "warning", "Inferred"],
+    ["confirmed", "a:b.a->c:y.id", "Confirmed", "success", "Manual"],
+    ["declared", DECLARED_ID, "Declared", "neutral", "Declared"],
+    ["rejected", "z:q.r->c:y.id", "Rejected", "danger", "Inferred"],
+  ];
+  for (const [section, id, statusLabel, tone, originLabel] of cases) {
+    const card = cardIn(container, section, id);
+    const status = badgeIn(card, "status");
+    assert.ok(status, `${section} card has a status badge`);
+    assert.equal(status.getAttribute("label"), statusLabel);
+    assert.equal(status.getAttribute("tone"), tone);
+    const origin = badgeIn(card, "origin");
+    assert.ok(origin, `${section} card has an origin badge`);
+    assert.equal(origin.getAttribute("label"), originLabel);
+    assert.equal(origin.getAttribute("tone"), "neutral");
+    assert.equal(origin.getAttribute("variant"), "outline");
+  }
+
+  // The status badge is an upgraded component: the label really renders.
+  const proposedStatus = badgeIn(cardIn(container, "proposed", PROPOSED_ID), "status");
+  assert.equal(proposedStatus?.shadowRoot?.querySelector('[part="badge"]')?.textContent, "Proposed");
 });
 
 test("confirmed and rejected cards have Undo; declared cards have none", () => {

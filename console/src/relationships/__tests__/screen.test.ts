@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { installDom } from "../../test-support/dom.js";
 import { ApiError, type ApiClient } from "../../api/client.js";
+import type { ScreenFeedback } from "../../feedback.js";
 import type { GraphRelationship, RelationshipStatus, SchemaGraph } from "../../api/types.js";
 import { startRelationships } from "../screen.js";
 
@@ -110,13 +111,26 @@ function graphWith(relationships: GraphRelationship[]): SchemaGraph {
   };
 }
 
-/** Mounts the screen in a fresh attached container and awaits the first load. */
-async function mount(client: ApiClient): Promise<{ container: HTMLElement; done: () => Promise<void> }> {
+/**
+ * Mounts the screen in a fresh attached container and awaits the first load.
+ * CV-002: a fake feedback records every toast message; nothing is awaited on
+ * it, so tests assert the recorded strings after done() settles.
+ */
+async function mount(
+  client: ApiClient,
+): Promise<{ container: HTMLElement; done: () => Promise<void>; notifications: string[] }> {
+  const notifications: string[] = [];
+  const feedback: ScreenFeedback = {
+    confirm: async () => true,
+    notify: (message) => {
+      notifications.push(message);
+    },
+  };
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const done = startRelationships(container, client);
+  const done = startRelationships(container, client, feedback);
   await done();
-  return { container, done };
+  return { container, done, notifications };
 }
 
 function cardOf(container: HTMLElement, id: string): HTMLElement | null {
@@ -310,6 +324,38 @@ test("a failed decision shows the error and re-enables the buttons; success then
   assert.equal(area.hidden, true);
   assert.equal(fake.state.graphRequests.length, 2, "the success reloaded the document");
   assert.equal(sectionOf(container, "confirmed")?.querySelectorAll("ui-card").length, 1);
+});
+
+test("a successful decision toasts through the injected feedback", async () => {
+  const id = PROPOSED_ID;
+  const manualId = "demo:users.id->billing:invoices.customer_id";
+  const manual = { ...relationship(manualId, "confirmed"), origin: "manual" as const };
+  const fake = fakeClient([graphWith([relationship(id, "proposed"), manual]), graphWith([manual])]);
+  const { container, done, notifications } = await mount(fake.client);
+
+  buttonIn(cardOf(container, id), "confirm")?.click();
+  await done();
+  assert.deepEqual(notifications, ["Relationship confirmed"]);
+
+  buttonIn(cardOf(container, manualId), "remove")?.click();
+  await done();
+  assert.deepEqual(notifications, ["Relationship confirmed", "Relationship removed"]);
+});
+
+test("a failed decision shows the inline error and toasts nothing", async () => {
+  const id = PROPOSED_ID;
+  const fake = fakeClient([graphWith([relationship(id, "proposed")])], {
+    decide: async () => {
+      throw new ApiError(409, "relationship changed, reload before deciding");
+    },
+  });
+  const { container, done, notifications } = await mount(fake.client);
+
+  buttonIn(cardOf(container, id), "confirm")?.click();
+  await done();
+
+  assert.equal(errorArea(container)?.hidden, false, "the error is still inline");
+  assert.deepEqual(notifications, [], "a failure never toasts");
 });
 
 test("the Refresh button re-reads the document, with in-flight feedback", async () => {

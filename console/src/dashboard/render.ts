@@ -2,31 +2,46 @@
  * DB-008: turns one dashboard spec widget into its DOM.
  *
  * createWidget builds the widget component itself (ui-kpi, ui-bar-chart,
- * ui-line-chart or ui-table) with exactly the attributes the vendored 0.3.0
+ * ui-line-chart or ui-table) with exactly the attributes the vendored
  * components document: aggregate widgets bind rows through value-field /
- * x-field / y-field(s) and tables declare their columns from the spec's
- * fields. The component never fetches — data-bound-rows and data-ds-status
- * are written later by the screen (dashboard/screen.ts) after it has run the
- * widget's own query, so no number ever comes from the spec.
+ * x-field / y-field(s), charts carry the boolean interactive attribute (the
+ * point-click events the screen's CV-009 drill-down listens for), and tables
+ * declare their columns from the spec's fields. Given the schema graph, a
+ * table column is typed from its graph category — NUMBER -> number, DATE and
+ * TIMESTAMP -> date, BOOLEAN -> text — and a NUMBER column whose name reads
+ * like money becomes currency when the widget itself is formatted as
+ * currency. The component never fetches: data-bound-rows, data-bound-total
+ * and data-ds-status are written later by the screen (dashboard/screen.ts)
+ * after it has run the widget's own query, so no number ever comes from the
+ * spec.
  *
- * createWidgetCard wraps one widget in a ui-card with a 'Show query'
- * ui-button that toggles a small text line carrying widgetUrl(widget), so a
- * user can see the read-only query behind each tile. When the spec gives the
- * widget a description it is shown under the card title as a muted ui-text,
- * and omitted when empty. The card also carries a summary area under the
- * widget that the screen fills as the dashboard summaries arrive:
- * showSummaryPending marks it 'Writing summaries…' while the call runs,
- * showSummary writes the checked summary text (with a 'Facts' button that
- * toggles the fact list, or the list alone when the text was dropped) and
- * showSummaryFailure leaves a small muted note. All text reaches the DOM
- * through textContent / attribute values; nothing is ever innerHTML'd.
+ * createWidgetCard wraps one widget in a ui-card (tagged data-widget-type so
+ * the screen's grid can order it) with a footer row that holds a 'Show
+ * query' ui-button — later, beside it, the 'Facts' button — toggling or
+ * showing elements below. 'Show query' toggles a small text line carrying
+ * widgetUrl(widget), so a user can see the read-only query behind each
+ * tile. When the spec gives the widget a description it is shown under the
+ * card title as a muted ui-text, and omitted when empty. The card also
+ * carries a summary area under the widget that the screen fills as the
+ * dashboard summaries arrive: showSummaryPending marks it 'Writing
+ * summaries…' while the call runs, showSummary writes the checked summary
+ * text with its fact list (hidden behind a 'Facts' button placed in the
+ * footer, or shown directly when the text was dropped; CV-004: every fact
+ * is one readable line, formatted by facts.ts's formatFact in the widget's
+ * own format) and showSummaryFailure leaves a small muted note. All text
+ * reaches the DOM through textContent / attribute values; nothing is ever
+ * innerHTML'd.
  */
 
 import type {
+  ColumnCategory,
   DashboardWidget,
+  DashboardWidgetFormat,
+  SchemaGraph,
   WidgetFact,
   WidgetSummary,
 } from "../api/types.js";
+import { formatFact } from "./facts.js";
 import { widgetUrl } from "./spec.js";
 
 /** Applies the spec's format when the widget names one. */
@@ -45,14 +60,18 @@ function tagWidget(element: HTMLElement, widget: DashboardWidget): void {
 /**
  * The widget element for one spec widget: the tag and attributes follow the
  * widget type — kpi -> ui-kpi (label, value-field, format), bar-chart ->
- * ui-bar-chart (x-field, y-field, format, aria-label), line-chart ->
- * ui-line-chart (x-field, comma-joined y-fields, format, aria-label) and
- * table -> ui-table with one {field, label} column per spec field. Charts
- * carry no title attribute — the card already shows the widget title and the
- * chart would repeat it — but they get aria-label so the widget stays
- * accessible.
+ * ui-bar-chart (x-field, y-field, format, interactive, aria-label),
+ * line-chart -> ui-line-chart (x-field, comma-joined y-fields, format,
+ * interactive, aria-label) and table -> ui-table with one typed
+ * {field, label, type} column per spec field. Charts carry no title
+ * attribute — the card already shows the widget title and the chart would
+ * repeat it — but they get aria-label so the widget stays accessible. The
+ * optional graph types the table columns; without it they stay plain text.
  */
-export function createWidget(widget: DashboardWidget): HTMLElement {
+export function createWidget(
+  widget: DashboardWidget,
+  graph: SchemaGraph | null = null,
+): HTMLElement {
   const element =
     widget.type === "kpi"
       ? kpiElement(widget)
@@ -60,7 +79,7 @@ export function createWidget(widget: DashboardWidget): HTMLElement {
         ? barChartElement(widget)
         : widget.type === "line-chart"
           ? lineChartElement(widget)
-          : tableElement(widget);
+          : tableElement(widget, graph);
   tagWidget(element, widget);
   return element;
 }
@@ -73,12 +92,18 @@ function kpiElement(widget: DashboardWidget): HTMLElement {
   return kpi;
 }
 
+/** Charts are marked up once and drilled into later: interactive is a boolean. */
+function applyInteractive(chart: HTMLElement): void {
+  chart.setAttribute("interactive", "");
+}
+
 function barChartElement(widget: DashboardWidget): HTMLElement {
   const chart = document.createElement("ui-bar-chart");
   chart.setAttribute("aria-label", widget.title);
   chart.setAttribute("x-field", widget.x ?? "");
   chart.setAttribute("y-field", widget.y[0] ?? "");
   applyFormat(chart, widget);
+  applyInteractive(chart);
   return chart;
 }
 
@@ -88,85 +113,101 @@ function lineChartElement(widget: DashboardWidget): HTMLElement {
   chart.setAttribute("x-field", widget.x ?? "");
   chart.setAttribute("y-fields", widget.y.join(","));
   applyFormat(chart, widget);
+  applyInteractive(chart);
   return chart;
 }
 
-function tableElement(widget: DashboardWidget): HTMLElement {
+/**
+ * The cell kinds this console asks ui-table for, a subset of the component's
+ * TableCellType: badge, link, button and percent cells belong to other
+ * screens. Booleans are declared explicitly as text; TEXT, OTHER and
+ * unknown columns stay on the component default (no type).
+ */
+type DashboardTableColumnType = "text" | "number" | "currency" | "date";
+
+interface DashboardTableColumn {
+  field: string;
+  label: string;
+  type?: DashboardTableColumnType;
+}
+
+/** Name parts that make a NUMBER column money when the widget formats currency. */
+const CURRENCY_COLUMN_WORDS = ["amount", "total", "price", "cost", "revenue"];
+
+/**
+ * The ui-table column type for one declared field: the graph category maps
+ * NUMBER to number (to currency when the widget is formatted as currency and
+ * the name reads like money), DATE/TIMESTAMP to date and BOOLEAN to an
+ * explicit text cell; TEXT, OTHER and columns the graph does not know stay
+ * the text default (no type).
+ */
+function tableColumnType(
+  field: string,
+  category: ColumnCategory | undefined,
+  widget: DashboardWidget,
+): DashboardTableColumnType | undefined {
+  if (category === "NUMBER") {
+    const readsLikeMoney = CURRENCY_COLUMN_WORDS.some((word) =>
+      field.toLowerCase().includes(word),
+    );
+    return widget.format === "currency" && readsLikeMoney
+      ? "currency"
+      : "number";
+  }
+  if (category === "DATE" || category === "TIMESTAMP") {
+    return "date";
+  }
+  if (category === "BOOLEAN") {
+    return "text";
+  }
+  return undefined;
+}
+
+/** The widget entity's column name -> category map; empty without a usable graph. */
+function columnCategories(
+  widget: DashboardWidget,
+  graph: SchemaGraph | null,
+): Map<string, ColumnCategory> {
+  const categories = new Map<string, ColumnCategory>();
+  if (graph === null) {
+    return categories;
+  }
+  const entity = graph.entities.find((entry) => entry.id === widget.entity);
+  if (entity === undefined) {
+    return categories;
+  }
+  for (const column of entity.columns) {
+    categories.set(column.name, column.category);
+  }
+  return categories;
+}
+
+function tableElement(widget: DashboardWidget, graph: SchemaGraph | null): HTMLElement {
   const table = document.createElement("ui-table");
-  table.setAttribute("columns", JSON.stringify(widget.fields.map(tableColumn)));
+  const categories = columnCategories(widget, graph);
+  const columns: DashboardTableColumn[] = widget.fields.map((field) => {
+    const column: DashboardTableColumn = { field, label: field };
+    const type = tableColumnType(field, categories.get(field), widget);
+    return type === undefined ? column : { ...column, type };
+  });
+  table.setAttribute("columns", JSON.stringify(columns));
   return table;
 }
 
-/** One declared table column: the spec only names fields, so label = field. */
-function tableColumn(field: string): { field: string; label: string } {
-  return { field, label: field };
-}
-
-/** Grouping thousands separators, no decimals for whole numbers. */
-const FACT_NUMBER_FORMAT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
-
-/** Grouping with two decimals kept for fractional values: 2104331.2 -> '2,104,331.20'. */
-const FACT_DECIMAL_FORMAT = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-/** One fact value: fractional values keep two decimals, whole numbers none. */
-function factValue(value: number): string {
-  return Number.isInteger(value)
-    ? FACT_NUMBER_FORMAT.format(value)
-    : FACT_DECIMAL_FORMAT.format(value);
-}
-
 /**
- * The reader-facing name of a fact: WidgetFacts names facts after their
- * measure, so an exact known name or a known trailing segment labels it;
- * anything else keeps its underscores-for-spaces text.
+ * The checked facts as a short plain-text list, each line formatted for a
+ * reader by formatFact (facts.ts) with the widget's own format.
  */
-const FACT_LABELS: Record<string, string> = {
-  value: "Value",
-  row_count: "Rows",
-  total: "Total",
-  highest: "Highest",
-  lowest: "Lowest",
-  points: "Points",
-  first: "First",
-  last: "Last",
-  top_share_pct: "Top share",
-  change_pct: "Change",
-  biggest_increase: "Biggest increase",
-  biggest_decrease: "Biggest decrease",
-};
-
-function factLabel(name: string): string {
-  const exact = FACT_LABELS[name];
-  if (exact !== undefined) {
-    return exact;
-  }
-  for (const suffix of Object.keys(FACT_LABELS)) {
-    if (name.endsWith(`_${suffix}`)) {
-      return FACT_LABELS[suffix];
-    }
-  }
-  return name.replace(/_/g, " ");
-}
-
-/** One fact line: "Highest: Mar 2026 — 2,104,331.20", label omitted when none. */
-function factLine(fact: WidgetFact): string {
-  const value = factValue(fact.value);
-  return fact.label === null
-    ? `${factLabel(fact.name)}: ${value}`
-    : `${factLabel(fact.name)}: ${fact.label} — ${value}`;
-}
-
-/** The checked facts as a short plain-text list. */
-function factList(facts: WidgetFact[]): HTMLElement {
+function factList(
+  facts: WidgetFact[],
+  widgetFormat: DashboardWidgetFormat | null,
+): HTMLElement {
   const list = document.createElement("ul");
   list.className = "widget-facts";
   list.setAttribute("data-facts", "");
   for (const fact of facts) {
     const item = document.createElement("li");
-    item.textContent = factLine(fact);
+    item.textContent = formatFact(fact, widgetFormat);
     list.appendChild(item);
   }
   return list;
@@ -198,12 +239,29 @@ function summaryArea(card: HTMLElement): HTMLElement | null {
   return card.querySelector<HTMLElement>("[data-summary]");
 }
 
+/** The card's footer row (its button line); null when there is none. */
+function footerRow(card: HTMLElement): HTMLElement | null {
+  return card.querySelector<HTMLElement>("[data-footer]");
+}
+
+/** Drops the Facts button a previous showSummary left in the footer. */
+function clearFooterFactsButton(card: HTMLElement): void {
+  const footer = footerRow(card);
+  if (footer === null) {
+    return;
+  }
+  for (const button of [...footer.querySelectorAll("ui-button[data-action='show-facts']")]) {
+    button.remove();
+  }
+}
+
 /** Marks the summary area 'Writing summaries…' while the summary call runs. */
 export function showSummaryPending(card: HTMLElement): void {
   const area = summaryArea(card);
   if (area === null) {
     return;
   }
+  clearFooterFactsButton(card);
   area.replaceChildren(summaryNote("widget-summary-pending", "Writing summaries…"));
   area.hidden = false;
 }
@@ -214,6 +272,7 @@ export function showSummaryFailure(card: HTMLElement, message: string): void {
   if (area === null) {
     return;
   }
+  clearFooterFactsButton(card);
   area.replaceChildren(summaryNote("widget-summary-failure", message));
   area.hidden = false;
 }
@@ -224,21 +283,29 @@ export function clearSummary(card: HTMLElement): void {
   if (area === null) {
     return;
   }
+  clearFooterFactsButton(card);
   area.replaceChildren();
   area.hidden = true;
 }
 
 /**
  * Shows one widget's summary under its widget: the text as a paragraph and a
- * hidden fact list behind a 'Facts' button; when the text was dropped (null)
- * but facts exist, the list shows directly without the button. A summary with
- * neither text nor facts leaves the area empty and hidden.
+ * hidden fact list behind a 'Facts' button that joins the footer row next to
+ * 'Show query'; when the text was dropped (null) but facts exist, the list
+ * shows directly without the button. Both lists format their numbers by the
+ * widget's format (facts.ts's formatFact). A summary with neither text nor
+ * facts leaves the area empty and hidden.
  */
-export function showSummary(card: HTMLElement, summary: WidgetSummary): void {
+export function showSummary(
+  card: HTMLElement,
+  summary: WidgetSummary,
+  widgetFormat: DashboardWidgetFormat | null = null,
+): void {
   const area = summaryArea(card);
   if (area === null) {
     return;
   }
+  clearFooterFactsButton(card);
   const text = summary.text !== null && summary.text.trim() !== "" ? summary.text : null;
   if (text === null && summary.facts.length === 0) {
     area.replaceChildren();
@@ -253,10 +320,16 @@ export function showSummary(card: HTMLElement, summary: WidgetSummary): void {
     children.push(paragraph);
   }
   if (summary.facts.length > 0) {
-    const list = factList(summary.facts);
+    const list = factList(summary.facts, widgetFormat);
     if (text !== null) {
       list.hidden = true;
-      children.push(factsButton(list));
+      const button = factsButton(list);
+      const footer = footerRow(card);
+      if (footer === null) {
+        children.push(button);
+      } else {
+        footer.appendChild(button);
+      }
     }
     children.push(list);
   }
@@ -281,14 +354,21 @@ function descriptionText(widget: DashboardWidget): HTMLElement | null {
 }
 
 /**
- * The ui-card of one widget: the widget element, a 'Show query' button and
- * the hidden query line it toggles. Returns the card so the screen can place
- * it in the grid and load the widget's data through it.
+ * The ui-card of one widget: the widget element, a footer row with a
+ * 'Show query' button (into which showSummary later places the 'Facts'
+ * button, side by side) and the hidden query line the button toggles. The
+ * card is tagged data-widget-type so the screen can order it and CSS can lay
+ * tables across the grid. Returns the card so the screen can place it in the
+ * grid and load the widget's data through it.
  */
-export function createWidgetCard(widget: DashboardWidget): HTMLElement {
+export function createWidgetCard(
+  widget: DashboardWidget,
+  graph: SchemaGraph | null = null,
+): HTMLElement {
   const card = document.createElement("ui-card");
   card.setAttribute("title", widget.title);
   card.setAttribute("data-widget-card", widget.id);
+  card.setAttribute("data-widget-type", widget.type);
 
   const queryButton = document.createElement("ui-button");
   queryButton.setAttribute("label", "Show query");
@@ -307,7 +387,7 @@ export function createWidgetCard(widget: DashboardWidget): HTMLElement {
   if (description !== null) {
     card.appendChild(description);
   }
-  card.appendChild(createWidget(widget));
+  card.appendChild(createWidget(widget, graph));
 
   const summary = document.createElement("div");
   summary.className = "widget-summary";
@@ -315,7 +395,11 @@ export function createWidgetCard(widget: DashboardWidget): HTMLElement {
   summary.hidden = true;
   card.appendChild(summary);
 
-  card.appendChild(queryButton);
+  const footer = document.createElement("div");
+  footer.className = "widget-footer";
+  footer.setAttribute("data-footer", widget.id);
+  footer.appendChild(queryButton);
+  card.appendChild(footer);
   card.appendChild(queryLine);
   return card;
 }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { installDom } from "../../test-support/dom.js";
 import { ApiError, type ApiClient } from "../../api/client.js";
+import type { ScreenFeedback } from "../../feedback.js";
 import type {
   GraphColumn,
   GraphEntity,
@@ -156,13 +157,26 @@ const EXISTING = manual("demo:users.id", "billing:invoices.customer_id");
 /** The link the create tests submit: users.username → invoices.id. */
 const NEW_ID = "demo:users.username->billing:invoices.id";
 
-/** Mounts the screen in a fresh attached container and awaits the first load. */
-async function mount(client: ApiClient): Promise<{ container: HTMLElement; done: () => Promise<void> }> {
+/**
+ * Mounts the screen in a fresh attached container and awaits the first load.
+ * CV-002: a fake feedback records every toast message; the fake never shows a
+ * real dialog (this screen does not confirm), so confirm always resolves true.
+ */
+async function mount(
+  client: ApiClient,
+): Promise<{ container: HTMLElement; done: () => Promise<void>; notifications: string[] }> {
+  const notifications: string[] = [];
+  const feedback: ScreenFeedback = {
+    confirm: async () => true,
+    notify: (message) => {
+      notifications.push(message);
+    },
+  };
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const done = startLinks(container, client);
+  const done = startLinks(container, client, feedback);
   await done();
-  return { container, done };
+  return { container, done, notifications };
 }
 
 function dropdown(container: HTMLElement, name: string): DropdownHandle {
@@ -295,6 +309,22 @@ test("Create calls addManualRelationship with both column ids, then reloads and 
   assert.equal(create.hasAttribute("disabled"), false);
 });
 
+test("a successful Create and Remove each toast once", async () => {
+  const created = manual("demo:users.username", "billing:invoices.id");
+  const fake = fakeClient([graphWith([EXISTING]), graphWith([EXISTING, created]), graphWith([EXISTING])]);
+  const { container, done, notifications } = await mount(fake.client);
+
+  pickSide(container, "from", "demo:users", "demo:users.username");
+  pickSide(container, "to", "billing:invoices", "billing:invoices.id");
+  buttonIn(container, "create")?.click();
+  await done();
+  assert.deepEqual(notifications, ["Link created"], "the create toasted once");
+
+  buttonIn(cardOf(container, NEW_ID), "remove")?.click();
+  await done();
+  assert.deepEqual(notifications, ["Link created", "Link removed"]);
+});
+
 test("a same-column link is refused with a message, without any request", async () => {
   const fake = fakeClient([graphWith([])]);
   const { container, done } = await mount(fake.client);
@@ -340,7 +370,7 @@ test("a failed Create shows the server's message, keeps the form and re-enables 
       throw new ApiError(404, "column demo:users.username not found in the document");
     },
   });
-  const { container, done } = await mount(fake.client);
+  const { container, done, notifications } = await mount(fake.client);
 
   pickSide(container, "from", "demo:users", "demo:users.username");
   pickSide(container, "to", "demo:users", "demo:users.id");
@@ -351,6 +381,7 @@ test("a failed Create shows the server's message, keeps the form and re-enables 
   assert.ok(area);
   assert.equal(area.textContent, "column demo:users.username not found in the document");
   assert.equal(area.hidden, false);
+  assert.deepEqual(notifications, [], "a failed create toasts nothing");
   assert.equal(fake.state.graphRequests.length, 1, "a failed create does not reload");
   // The choices stay so the user can fix and retry.
   assert.equal(dropdown(container, "from-column").value, "demo:users.username");
@@ -411,7 +442,7 @@ test("a failed Remove shows the server's message and frees the button", async ()
       throw new ApiError(404, "the overlay holds no manual relationship for that id");
     },
   });
-  const { container, done } = await mount(fake.client);
+  const { container, done, notifications } = await mount(fake.client);
 
   const card = cardOf(container, EXISTING.id);
   assert.ok(card);
@@ -423,6 +454,7 @@ test("a failed Remove shows the server's message and frees the button", async ()
   const area = errorArea(container);
   assert.ok(area);
   assert.equal(area.textContent, "the overlay holds no manual relationship for that id");
+  assert.deepEqual(notifications, [], "a failed remove toasts nothing");
   assert.equal(fake.state.graphRequests.length, 1, "a failed remove does not reload");
   assert.equal(remove.hasAttribute("disabled"), false, "the still-listed card is clickable again");
 });

@@ -1,14 +1,20 @@
 /**
- * DB-008: the microphone button of the Ask screen.
+ * DB-008 / CV-007: the microphone button of the Ask screen.
  *
  * Browsers expose speech recognition as window.SpeechRecognition (standard)
  * or window.webkitSpeechRecognition (Chrome) — and only on localhost or
  * https. speechRecognitionCtor returns the constructor when the runtime has
- * one, and createMicButton builds a ui-button that, on click, listens once
- * and hands the final transcript to the screen, which fills the question box
- * and generates. When recognition is unavailable the button is still built
- * (so the screen's layout never changes shape) but carries hidden, which the
- * spec asks for explicitly.
+ * one, and createMicButton builds a ui-button that listens on click and
+ * streams what it hears to the screen: interim results update the question
+ * box while the user is still speaking (interimResults is on so words appear
+ * live when the browser supports it), and the final transcript arrives with
+ * isFinal true, which is where the screen starts its correction countdown.
+ * While listening the button reads 'Listening…' and clicking it again stops
+ * recognition — the browser still delivers the final result and onend after
+ * stop(), so the transcript of the cut-off phrase is kept. On a recognition
+ * error the button simply stops listening. When recognition is unavailable
+ * the button is still built (so the screen's layout never changes shape) but
+ * carries hidden, which the spec asks for explicitly.
  *
  * Everything here is typed from scratch: the DOM lib does not include the
  * (still draft) SpeechRecognition interfaces, so minimal local ones are
@@ -75,16 +81,22 @@ export function speechAvailable(): boolean {
   return speechRecognitionCtor() !== null;
 }
 
+/** The button labels: idle, and while recognition is running. */
+const SPEAK_LABEL = "🎤 Speak";
+const LISTENING_LABEL = "Listening…";
+
 /**
- * The microphone ui-button. onTranscript receives the final transcript once
- * one utterance was heard; on a recognition error it simply stops listening.
- * Hidden when speech recognition is unavailable in this runtime.
+ * The microphone ui-button. onTranscript receives the utterance as it is
+ * heard: interim text with isFinal false (so words appear while speaking),
+ * then the complete transcript with isFinal true. Clicking starts listening,
+ * clicking again stops; on a recognition error it stops too. Hidden when
+ * speech recognition is unavailable in this runtime.
  */
 export function createMicButton(
-  onTranscript: (transcript: string) => void,
+  onTranscript: (transcript: string, isFinal: boolean) => void,
 ): HTMLElement {
   const button = document.createElement("ui-button");
-  button.setAttribute("label", "🎤 Speak");
+  button.setAttribute("label", SPEAK_LABEL);
   button.setAttribute("variant", "secondary");
   button.setAttribute("data-action", "mic");
 
@@ -94,20 +106,59 @@ export function createMicButton(
     return button;
   }
 
+  /** The recognition being listened with, or null while idle. */
+  let active: SpeechRecognitionLike | null = null;
+
+  /**
+   * Puts the button back to its idle label. Only for the session that is
+   * still active, so the onend of a stopped-and-replaced recognition can
+   * never clobber a newer listening session.
+   */
+  function release(recognition: SpeechRecognitionLike): void {
+    if (active === recognition) {
+      active = null;
+    }
+    button.setAttribute("label", SPEAK_LABEL);
+  }
+
   button.addEventListener("click", () => {
+    if (active !== null) {
+      // Pressing the mic while listening stops listening; the browser still
+      // delivers the final result, so the transcript of what was said is kept.
+      const recognition = active;
+      release(recognition);
+      recognition.stop();
+      return;
+    }
     const recognition = new ctor();
+    active = recognition;
+    button.setAttribute("label", LISTENING_LABEL);
     recognition.lang = "en-US";
-    recognition.interimResults = false;
+    recognition.interimResults = true;
     recognition.maxAlternatives = 1;
     recognition.onresult = (event: SpeechRecognitionEvent) => {
-      const last = event.results[event.results.length - 1];
-      const alternative = last?.[0];
-      if (last?.isFinal && alternative !== undefined) {
-        onTranscript(alternative.transcript);
+      // The list accumulates across the utterance: the finals so far plus
+      // whatever is still being heard form the whole sentence.
+      let text = "";
+      let final = true;
+      for (let index = 0; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        text += result[0]?.transcript ?? "";
+        if (!result.isFinal) {
+          final = false;
+        }
+      }
+      const transcript = text.trim();
+      if (transcript !== "") {
+        onTranscript(transcript, final);
       }
     };
     recognition.onerror = (): void => {
+      release(recognition);
       recognition.stop();
+    };
+    recognition.onend = (): void => {
+      release(recognition);
     };
     recognition.start();
   });

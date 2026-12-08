@@ -1,24 +1,27 @@
 /**
- * CN-004: controller for the relationships screen.
+ * CN-004 / CV-002: controller for the relationships screen.
  *
  * Loads the combined document with getGraph(true) — the rejected bucket is
  * only in the response when the flag is set — shapes it with the pure model
  * and renders it through view.ts. A card click disables that card's buttons,
- * calls the client and, on success, reloads the document and re-renders; on
- * failure it shows the ApiError message in the error area above the list.
- * Re-enabling always targets the exact button nodes captured at click time,
- * so a late failure can never re-enable a newer card that another decision is
- * running on, and a decision whose reload was superseded still frees its own
- * card. Every load re-shows the loading line; a load only renders when it is
- * still the newest request, so a late stale response cannot overwrite fresher
- * data. Refresh stays clickable: clicking it while a request is stuck starts a
- * newer load that supersedes it, which is the escape hatch for a hung request.
- * startRelationships returns a pending() accessor that resolves once every
- * started screen work has settled (the in-flight queue drains), which is what
- * the DOM tests await; the router ignores it.
+ * calls the client and, on success, toasts through the injected feedback and
+ * reloads the document to re-render; on failure it shows the ApiError
+ * message in the error area above the list (errors stay inline — toasts
+ * only confirm successes). Re-enabling always targets the exact button
+ * nodes captured at click time, so a late failure can never re-enable a
+ * newer card that another decision is running on, and a decision whose
+ * reload was superseded still frees its own card. Every load re-shows the
+ * loading line; a load only renders when it is still the newest request, so
+ * a late stale response cannot overwrite fresher data. Refresh stays
+ * clickable: clicking it while a request is stuck raises loadSeq and starts
+ * a newer load that supersedes it, which is the escape hatch for a hung
+ * request. startRelationships returns a pending() accessor that resolves
+ * once every started screen work has settled (the in-flight queue drains),
+ * which is what the DOM tests await; the router ignores it.
  */
 
 import { ApiError, type ApiClient } from "../api/client.js";
+import { screenFeedback, type ScreenFeedback } from "../feedback.js";
 import { groupRelationships } from "./model.js";
 import {
   renderRelationships,
@@ -29,12 +32,15 @@ import {
 
 /**
  * Builds the relationships screen inside container, fetching through client.
- * Returns a function resolving once all screen work started so far (first
- * load, Refresh, or buttons' decide-and-reload) has finished rendering.
+ * feedback carries the success toasts and defaults to the real dialog/toast
+ * helpers so tests can inject a recorder. Returns a function resolving once
+ * all screen work started so far (first load, Refresh, or buttons'
+ * decide-and-reload) has finished rendering.
  */
 export function startRelationships(
   container: HTMLElement,
   client: ApiClient,
+  feedback: ScreenFeedback = screenFeedback,
 ): () => Promise<void> {
   const header = document.createElement("ui-card");
   header.setAttribute("title", "Relationships");
@@ -130,11 +136,16 @@ export function startRelationships(
     }
   }
 
-  async function runDecision(id: string, action: () => Promise<void>): Promise<void> {
+  /**
+   * Runs one decision: disable the card, send it, toast the success message
+   * and reload. A failure keeps the inline error area and toasts nothing.
+   */
+  async function runDecision(id: string, action: () => Promise<void>, success: string): Promise<void> {
     clearError();
     const decided = setRelationshipButtonsEnabled(list, id, false);
     try {
       await action();
+      feedback.notify(success);
       await load();
     } catch (error) {
       showError(error);
@@ -149,17 +160,17 @@ export function startRelationships(
 
   const handlers: RelationshipHandlers = {
     onConfirm: (id) => {
-      begin(() => runDecision(id, () => client.decideRelationship(id, "confirmed")));
+      begin(() => runDecision(id, () => client.decideRelationship(id, "confirmed"), "Relationship confirmed"));
     },
     onReject: (id) => {
-      begin(() => runDecision(id, () => client.decideRelationship(id, "rejected")));
+      begin(() => runDecision(id, () => client.decideRelationship(id, "rejected"), "Relationship rejected"));
     },
     onUndo: (id) => {
       // Undo stores no decision at all: status null returns a proposal unreviewed.
-      begin(() => runDecision(id, () => client.decideRelationship(id, null)));
+      begin(() => runDecision(id, () => client.decideRelationship(id, null), "Decision cleared"));
     },
     onRemove: (id) => {
-      begin(() => runDecision(id, () => client.removeRelationship(id)));
+      begin(() => runDecision(id, () => client.removeRelationship(id), "Relationship removed"));
     },
   };
 

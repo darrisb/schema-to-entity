@@ -38,17 +38,80 @@
  * click away behind a 'Show details' button. Other errors keep the old
  * single-message banner. Every detail line is set with textContent.
  *
+ * CV-003: before laying out a spec the screen fetches the schema graph once
+ * for the whole dashboard (a failure only means untyped table columns), so
+ * table widgets get typed columns without a fetch each; the grid places the
+ * kpi row first, then the charts (two columns, tables span the full width —
+ * see styles.css), keeping each group's spec order; and a loaded table
+ * writes the page's data-bound-total so ui-table can show its row range.
+ *
+ * CV-004: the summary pass loads the library value formatter
+ * (loadValueFormatter in facts.ts — resolved from the module cache in the
+ * browser) before drawing any card, and hands each widget its own format:
+ * the fallback fact list and the list behind the Facts toggle then read
+ * "Total: $40,666,508.72", "Top share: 46.2%", "Change: +153%", with
+ * counts as plain integers (formatFact in facts.ts).
+ *
+ * CV-006: when the spec carries an interpretation, a muted panel sits above
+ * the widgets: 'I understood:' followed by the restated question, one small
+ * neutral outline badge per plain-language filter plus the breakdown, and a
+ * short muted 'Assuming:' list when the answer named assumptions. Every line
+ * is textContent or a ui-badge label attribute, never innerHTML. The panel
+ * stays hidden when the spec has no interpretation, and because the whole
+ * dashboard (panel included) is rebuilt per answer, a follow-up replaces it
+ * with the updated spec's interpretation.
+ *
+ * CV-007: a spoken question is shown, not fired. While listening the mic
+ * button reads 'Listening…' and interim results stream into the question
+ * box; clicking the mic again stops listening. When recognition ends, the
+ * final transcript sits in the question box and a countdown starts: 'Generating
+ * in 3…' counting down each second, with a Cancel ghost button. At zero the
+ * question generates exactly like a button press (a follow-up while a
+ * dashboard is on screen). Typing in or focusing the question box, or pressing
+ * Cancel, stops the countdown and leaves the text for editing. The countdown
+ * runs on injected timers (AskTimers, defaulting to setTimeout/clearTimeout)
+ * so tests can drive its seconds.
+ *
+ * CV-008: a ghost 'Read aloud' button sits next to the dashboard title and
+ * speaks the dashboard through the browser's speech synthesis — read-aloud.ts
+ * builds the text (the title, then the summaries currently on screen in widget
+ * order, numbers as written). The button only exists when the runtime has
+ * speechSynthesis (injected via startAsk for tests, defaulting to the
+ * window's) and stays hidden until the summary pass shows its first summary;
+ * while a reading runs it reads 'Stop' and pressing it cancels. Starting a
+ * new dashboard — generating or clearing — cancels whatever was being read.
+ *
+ * CV-009: clicking a bar or a line-chart point drills down. The vendored
+ * interactive charts dispatch a bubbling point-click on the widget element,
+ * so one delegated listener on the results area covers every chart: the click
+ * turns into the question 'Break down <widget title> for <label>' (the detail
+ * label, falling back to its raw category), which is placed in the question
+ * box and generated exactly like an Update dashboard press — a follow-up on
+ * the current spec, so the interpretation panel and the summaries refresh
+ * with the answer. Clicks while a dashboard is still being built are ignored,
+ * and so are events that do not come from a chart on screen or carry no
+ * usable label.
+ *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
  */
 
 import { ApiError, type ApiClient } from "../api/client.js";
 import type {
+  DashboardInterpretation,
   DashboardResult,
   DashboardSpec,
   DashboardSummaries,
   DashboardWidget,
+  SchemaGraph,
 } from "../api/types.js";
+import { loadValueFormatter } from "./facts.js";
+import {
+  buildSpeech,
+  createReadAloudButton,
+  speechSynthesis,
+  type SpeechSynthesisLike,
+} from "./read-aloud.js";
 import {
   clearSummary,
   createWidgetCard,
@@ -58,6 +121,7 @@ import {
 } from "./render.js";
 import {
   widgetRows,
+  widgetTotal,
   widgetUrl,
   type WidgetQueryResponse,
 } from "./spec.js";
@@ -66,6 +130,54 @@ import { createMicButton } from "./speech.js";
 /** ui-input keeps its current value on the element; the screen reads it there. */
 interface ValueElement extends HTMLElement {
   value: string;
+}
+
+/**
+ * CV-007: the timer functions the voice countdown runs on, injected so tests
+ * can fake the seconds. Defaults to the plain setTimeout/clearTimeout pair.
+ */
+export interface AskTimers {
+  set(callback: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const defaultTimers: AskTimers = {
+  set: (callback, ms) => setTimeout(callback, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** CV-007: seconds the spoken question waits on screen before it generates. */
+const VOICE_COUNTDOWN_SECONDS = 3;
+
+/**
+ * CV-009: the detail the vendored interactive charts dispatch with their
+ * point-click CustomEvent (label is the axis-formatted category, category the
+ * raw value). The package does not export the type, so it is restated here;
+ * only the two texts the drill question is built from are read.
+ */
+interface ChartPointClickDetail {
+  category: string;
+  label: string;
+  field: string;
+  value: number;
+  index: number;
+}
+
+/** The point-click detail of an event; null unless it carries the two texts. */
+function pointClickDetail(event: Event): ChartPointClickDetail | null {
+  if (!(event instanceof CustomEvent)) {
+    return null;
+  }
+  const detail: unknown = event.detail;
+  if (
+    typeof detail !== "object" ||
+    detail === null ||
+    typeof (detail as ChartPointClickDetail).label !== "string" ||
+    typeof (detail as ChartPointClickDetail).category !== "string"
+  ) {
+    return null;
+  }
+  return detail as ChartPointClickDetail;
 }
 
 /**
@@ -89,13 +201,101 @@ const MODEL_HEADING = "The AI model didn't respond";
 const NO_SPEC_DETAIL = "No valid dashboard could be generated for that question.";
 
 /**
+ * CV-006: one small neutral outline ui-badge; the label attribute carries the
+ * plain-language text, which the component renders as text, never as HTML.
+ */
+function interpretationBadge(kind: string, label: string): HTMLElement {
+  const badge = document.createElement("ui-badge");
+  badge.setAttribute("data-badge", kind);
+  badge.setAttribute("label", label);
+  badge.setAttribute("tone", "neutral");
+  badge.setAttribute("variant", "outline");
+  return badge;
+}
+
+/**
+ * CV-006: the 'I understood' panel above the widgets — the restated question,
+ * one neutral outline badge per filter and for the breakdown, and a muted
+ * 'Assuming:' list of the assumptions. The texts are bounded plain display
+ * text (the spec validator says so) and every one of them is set with
+ * textContent or a label attribute; blank entries render nothing. The panel
+ * is empty and hidden when the spec carries no interpretation (specs from
+ * before it, or answers that omitted it) or shows nothing displayable.
+ */
+function createInterpretationPanel(
+  interpretation: DashboardInterpretation | null,
+): HTMLElement {
+  const panel = document.createElement("div");
+  panel.className = "dashboard-interpreted";
+  panel.setAttribute("data-interpreted", "");
+  if (interpretation === null) {
+    panel.hidden = true;
+    return panel;
+  }
+
+  const children: HTMLElement[] = [];
+  const restated = interpretation.restated.trim();
+  if (restated !== "") {
+    const line = document.createElement("p");
+    line.className = "interpreted-restated";
+    const heading = document.createElement("span");
+    heading.className = "interpreted-heading";
+    heading.textContent = "I understood:";
+    line.appendChild(heading);
+    line.appendChild(document.createTextNode(` ${restated}`));
+    children.push(line);
+  }
+
+  const badges = interpretation.filters
+    .filter((filter) => filter.trim() !== "")
+    .map((filter) => interpretationBadge("filter", filter));
+  const breakdown = interpretation.breakdown;
+  if (breakdown !== null && breakdown.trim() !== "") {
+    badges.push(interpretationBadge("breakdown", breakdown));
+  }
+  if (badges.length > 0) {
+    const row = document.createElement("div");
+    row.className = "interpreted-badges";
+    row.append(...badges);
+    children.push(row);
+  }
+
+  const assumptions = interpretation.assumptions.filter(
+    (assumption) => assumption.trim() !== "",
+  );
+  if (assumptions.length > 0) {
+    const box = document.createElement("div");
+    box.className = "interpreted-assumptions";
+    const heading = document.createElement("p");
+    heading.className = "interpreted-heading";
+    heading.textContent = "Assuming:";
+    const list = document.createElement("ul");
+    for (const assumption of assumptions) {
+      const item = document.createElement("li");
+      item.textContent = assumption;
+      list.appendChild(item);
+    }
+    box.append(heading, list);
+    children.push(box);
+  }
+
+  panel.replaceChildren(...children);
+  panel.hidden = children.length === 0;
+  return panel;
+}
+
+/**
  * Builds the Ask screen inside container, generating through client.
- * Returns a function resolving once all screen work started so far
+ * CV-008: synthesis is the speech engine the read-aloud button speaks with,
+ * defaulting to the window's (null when this runtime has none); tests inject
+ * a fake. Returns a function resolving once all screen work started so far
  * (generates and widget loads) has finished.
  */
 export function startAsk(
   container: HTMLElement,
   client: ApiClient,
+  timers: AskTimers = defaultTimers,
+  synthesis: SpeechSynthesisLike | null = speechSynthesis(),
 ): () => Promise<void> {
   const header = document.createElement("ui-card");
   header.setAttribute("title", "Ask");
@@ -126,6 +326,7 @@ export function startAsk(
   newButton.setAttribute("data-action", "new-dashboard");
   newButton.hidden = true;
   newButton.addEventListener("click", () => {
+    stopVoiceCountdown();
     clearDashboard();
     clearError();
     clearStatus();
@@ -139,9 +340,59 @@ export function startAsk(
   quickPicks.className = "quick-questions";
   quickPicks.hidden = true;
 
-  const micButton = createMicButton((transcript) => {
-    questionInput.value = transcript.trim();
-    void begin(generate);
+  // CV-007: the question a spoken transcript starts is shown, not fired: the
+  // countdown under the question box announces the coming generate and gives
+  // the user the second to correct it.
+  let countdownHandle: unknown = null;
+
+  const cancelButton = document.createElement("ui-button");
+  cancelButton.setAttribute("label", "Cancel");
+  cancelButton.setAttribute("variant", "ghost");
+  cancelButton.setAttribute("data-action", "cancel-generation");
+  cancelButton.hidden = true;
+  cancelButton.addEventListener("click", () => {
+    stopVoiceCountdown();
+  });
+
+  /** Kills a running countdown, clears its note; the text stays for editing. */
+  function stopVoiceCountdown(): void {
+    if (countdownHandle === null) {
+      return;
+    }
+    timers.clear(countdownHandle);
+    countdownHandle = null;
+    cancelButton.hidden = true;
+    clearStatus();
+  }
+
+  /** Shows 'Generating in n…' once a second, then generates at zero. */
+  function startVoiceCountdown(): void {
+    stopVoiceCountdown();
+    cancelButton.hidden = false;
+    let remaining = VOICE_COUNTDOWN_SECONDS;
+    const showStep = (): void => {
+      showStatus(`Generating in ${remaining}…`);
+      remaining -= 1;
+      countdownHandle = timers.set(() => {
+        if (remaining === 0) {
+          stopVoiceCountdown();
+          void begin(generate);
+          return;
+        }
+        showStep();
+      }, 1000);
+    };
+    showStep();
+  }
+
+  const micButton = createMicButton((transcript, isFinal) => {
+    // Interim text lands in the box while speaking; the final transcript
+    // starts the countdown, after which a generate is a follow-up just like
+    // pressing the button.
+    questionInput.value = transcript;
+    if (isFinal) {
+      startVoiceCountdown();
+    }
   });
 
   const askRow = document.createElement("div");
@@ -150,6 +401,7 @@ export function startAsk(
   askRow.appendChild(generateButton);
   askRow.appendChild(newButton);
   askRow.appendChild(micButton);
+  askRow.appendChild(cancelButton);
   ask.appendChild(askRow);
   ask.appendChild(quickPicks);
   ask.appendChild(status);
@@ -157,6 +409,15 @@ export function startAsk(
   // Enter in the question box generates, like clicking the button.
   questionInput.addEventListener("submit", () => {
     void begin(generate);
+  });
+
+  // CV-007: touching the question box — typing in it or focusing it — stops
+  // the voice countdown; the text stays so it can be corrected by hand.
+  questionInput.addEventListener("input", () => {
+    stopVoiceCountdown();
+  });
+  questionInput.addEventListener("focus", () => {
+    stopVoiceCountdown();
   });
 
   const errorArea = document.createElement("div");
@@ -180,6 +441,13 @@ export function startAsk(
    * generate, or the New dashboard button).
    */
   let currentSpec: DashboardSpec | null = null;
+
+  /**
+   * CV-009: true from the moment a generate runs until its dashboard is fully
+   * on screen (the same window in which the button is disabled); chart clicks
+   * that land inside it are ignored rather than queueing a second build.
+   */
+  let generating = false;
 
   /**
    * Counts the dashboards this screen has started over. Clearing the results
@@ -286,10 +554,28 @@ export function startAsk(
   }
 
   /**
+   * CV-008: stops a reading of the dashboard currently on screen; null when
+   * no button is on screen or nothing was pressed. Raising it to a new
+   * dashboard's button replaces it, clearing calls it.
+   */
+  let stopReading: (() => void) | null = null;
+
+  /** Cancels the reading of the dashboard being replaced or cleared. */
+  function cancelReading(): void {
+    if (stopReading === null) {
+      return;
+    }
+    const stop = stopReading;
+    stopReading = null;
+    stop();
+  }
+
+  /**
    * Clears the results area down to an empty grid and forgets the spec, raising
    * the generation so an answer still in flight belongs to no dashboard.
    */
   function clearDashboard(): void {
+    cancelReading();
     dashboardGeneration += 1;
     dashboard = [];
     currentSpec = null;
@@ -338,25 +624,91 @@ export function startAsk(
     renderQuickPicks();
   }
 
-  /** The responsive grid: kpis in a row first, then charts and tables. */
+  /**
+   * CV-009: drills into one chart click. The clicked chart's data-widget id
+   * names the widget on screen; its title and the event's label (falling back
+   * to the raw category when the chart had no formatted one) build the
+   * question 'Break down <widget title> for <label>'. It goes into the box and
+   * generates through the same path as the Update dashboard button, so it is
+   * sent as a follow-up on the current spec and the interpretation and the
+   * summaries refresh with the answer. Ignored: clicks while a dashboard is
+   * being built, events from anything that is not a chart on screen, and
+   * details without a usable label.
+   */
+  function drillInto(event: Event): void {
+    if (generating) {
+      return;
+    }
+    // point-click is dispatched on the chart host element, which reaches the
+    // listener as the event target.
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) {
+      return;
+    }
+    const chart = target.closest<HTMLElement>("[data-widget]");
+    if (chart === null) {
+      return;
+    }
+    const id = chart.getAttribute("data-widget");
+    const widget = dashboard.find((entry) => entry.widget.id === id)?.widget;
+    if (widget === undefined) {
+      return;
+    }
+    const detail = pointClickDetail(event);
+    if (detail === null) {
+      return;
+    }
+    const label =
+      detail.label.trim() !== "" ? detail.label.trim() : detail.category.trim();
+    if (label === "") {
+      return;
+    }
+    questionInput.value = `Break down ${widget.title} for ${label}`;
+    void begin(generate);
+  }
+
+  // One delegated listener covers every chart: point-click bubbles from the
+  // widget element the components dispatch it on, and the grid is rebuilt per
+  // answer, so the listener outlives the charts without ever duplicating.
+  results.addEventListener("point-click", (event) => {
+    drillInto(event);
+  });
+
+  /** The responsive grid: kpi row first, then charts, then full-width tables. */
   function gridElement(cards: HTMLElement[]): HTMLElement {
     const grid = document.createElement("div");
     grid.className = "dashboard-grid";
     const kpiRow = document.createElement("div");
     kpiRow.className = "dashboard-row";
-    const rest: HTMLElement[] = [];
+    const charts: HTMLElement[] = [];
+    const tables: HTMLElement[] = [];
     for (const card of cards) {
-      if (card.querySelector("ui-kpi") !== null) {
+      const type = card.getAttribute("data-widget-type");
+      if (type === "kpi") {
         kpiRow.appendChild(card);
+      } else if (type === "table") {
+        tables.push(card);
       } else {
-        rest.push(card);
+        charts.push(card);
       }
     }
     if (kpiRow.childNodes.length > 0) {
       grid.appendChild(kpiRow);
     }
-    grid.append(...rest);
+    grid.append(...charts, ...tables);
     return grid;
+  }
+
+  /**
+   * The schema graph for table column typing, fetched once per dashboard. A
+   * failure is not worth a banner: the widgets simply render untyped.
+   */
+  async function dashboardGraph(): Promise<SchemaGraph | null> {
+    try {
+      return await client.getGraph(true);
+    } catch {
+      return null;
+    }
   }
 
   /** One widget's own query, through the normal read-only data API. */
@@ -376,6 +728,11 @@ export function startAsk(
       );
       const rows = widgetRows(widget, response);
       element.setAttribute("data-bound-rows", JSON.stringify(rows));
+      const total = widgetTotal(widget, response);
+      if (total !== null) {
+        // The real page total, so ui-table can show "Showing 1–25 of 8,860".
+        element.setAttribute("data-bound-total", String(total));
+      }
       element.setAttribute(
         "data-ds-status",
         rows.length === 0 ? "empty" : "ready",
@@ -387,37 +744,92 @@ export function startAsk(
     }
   }
 
-  /** Renders the spec's title and grid, then loads every widget in parallel. */
-  async function renderDashboard(spec: DashboardSpec): Promise<void> {
+  /**
+   * Renders the spec's title and interpretation panel (CV-006) above its
+   * grid (after one graph fetch for column types), then loads every widget in
+   * parallel. If the dashboard was cleared while the graph loaded, nothing is
+   * rendered at all.
+   */
+  async function renderDashboard(
+    spec: DashboardSpec,
+    generation: number,
+  ): Promise<void> {
+    const graph = await dashboardGraph();
+    if (generation !== dashboardGeneration) {
+      // New dashboard was clicked while the graph fetched: this answer
+      // belongs to a cleared dashboard, so leave the fresh results alone.
+      return;
+    }
+    // CV-008: a new dashboard on screen ends the reading of the old one.
+    cancelReading();
+
     const title = document.createElement("h2");
     title.className = "dashboard-title";
     title.textContent = spec.title;
 
+    // CV-008: the read-aloud button speaks this spec's title plus the
+    // summaries as they are shown; the screen hides it until the first one
+    // is on screen, and there is no button at all without a synthesis.
+    const spokenSummaries: Record<string, string> = {};
+    const readAloud = createReadAloudButton(
+      () => buildSpeech(spec, spokenSummaries),
+      synthesis,
+    );
+    stopReading = readAloud === null ? null : readAloud.stop;
+
+    const titleRow = document.createElement("div");
+    titleRow.className = "dashboard-title-row";
+    titleRow.appendChild(title);
+    if (readAloud !== null) {
+      titleRow.appendChild(readAloud.button);
+    }
+
+    // CV-006: the interpretation is rebuilt with every rendered spec, so a
+    // follow-up answer replaces the panel; none means a hidden, empty one.
+    const interpreted = createInterpretationPanel(spec.interpretation ?? null);
+
     dashboard = spec.widgets.map((widget) => ({
       widget,
-      card: createWidgetCard(widget),
+      card: createWidgetCard(widget, graph),
     }));
     const entries = dashboard;
-    results.replaceChildren(title, gridElement(entries.map((entry) => entry.card)));
+    results.replaceChildren(
+      titleRow,
+      interpreted,
+      gridElement(entries.map((entry) => entry.card)),
+    );
     await Promise.all(
       entries.map((entry) => loadWidget(entry.widget, entry.card)),
     );
-    await loadSummaries(spec, entries);
+    await loadSummaries(spec, entries, (widgetId, text) => {
+      spokenSummaries[widgetId] = text;
+      if (readAloud !== null) {
+        readAloud.button.hidden = false;
+      }
+    });
   }
 
   /**
-   * One summary pass over the rendered dashboard: mark every card pending,
-   * ask the API once, then fill each card. A null answer means summaries are
-   * off server-side — the pending notes simply disappear. A failed call is a
-   * muted note per card; the widget queries and their charts are untouched.
+   * One summary pass over the rendered dashboard: load the fact formatter
+   * (CV-004), mark every card pending, ask the API once, then fill each
+   * card — with its own format, so fact lines read as money, percentages
+   * or plain counts. A null answer means summaries are off server-side —
+   * the pending notes simply disappear. A failed call is a muted note per
+   * card; the widget queries and their charts are untouched. CV-008: every
+   * summary text that ends up on screen also goes to onSummaryShown, which
+   * feeds the read-aloud text.
    */
   async function loadSummaries(
     spec: DashboardSpec,
     entries: { widget: DashboardWidget; card: HTMLElement }[],
+    onSummaryShown?: (widgetId: string, text: string) => void,
   ): Promise<void> {
     if (entries.length === 0) {
       return;
     }
+    // CV-004: fact lines format through the library's formatValue; in the
+    // browser this resolves from the module cache main.ts already filled.
+    await loadValueFormatter();
     for (const entry of entries) {
       showSummaryPending(entry.card);
     }
@@ -445,13 +857,27 @@ export function startAsk(
       if (summary === undefined) {
         clearSummary(entry.card);
       } else {
-        showSummary(entry.card, summary);
+        showSummary(entry.card, summary, entry.widget.format);
+        const text = summary.text;
+        if (
+          onSummaryShown !== undefined &&
+          text !== null &&
+          text.trim() !== ""
+        ) {
+          onSummaryShown(entry.widget.id, text);
+        }
       }
     }
   }
 
   /** One generate run: status and disabled button, then the outcome. */
   async function generate(): Promise<void> {
+    // A countdown that is still running belongs to this question now.
+    stopVoiceCountdown();
+    // CV-008: asking a new question stops the old dashboard being read aloud
+    // right away — waiting for the render would let a slow or failed
+    // generation keep speaking the previous dashboard.
+    cancelReading();
     const question = questionInput.value.trim();
     if (question === "") {
       showError("Type a question first.");
@@ -459,6 +885,7 @@ export function startAsk(
       return;
     }
     const generation = dashboardGeneration;
+    generating = true;
     generateButton.setAttribute("disabled", "");
     showStatus("Building dashboard…");
     clearError();
@@ -480,7 +907,7 @@ export function startAsk(
         return;
       }
       rememberQuestion(question);
-      await renderDashboard(result.spec);
+      await renderDashboard(result.spec, generation);
       if (generation !== dashboardGeneration) {
         // Cleared while the widgets and summaries loaded: the cards are gone
         // with it, so nothing of this spec becomes the dashboard to update.
@@ -512,6 +939,7 @@ export function startAsk(
       }
       clearDashboard();
     } finally {
+      generating = false;
       generateButton.removeAttribute("disabled");
       clearStatus();
     }

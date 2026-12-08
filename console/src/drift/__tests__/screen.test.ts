@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { installDom } from "../../test-support/dom.js";
 import { ApiError, type ApiClient } from "../../api/client.js";
+import type { ScreenFeedback } from "../../feedback.js";
+import type { ConfirmDialogOptions } from "@visual-ui/components";
 import type { DriftReport, SchemaChange } from "../../api/types.js";
+import { acceptMessage } from "../model.js";
 import { startDrift } from "../screen.js";
 
 installDom();
@@ -142,16 +145,61 @@ function fakeClient(
   return { client, calls };
 }
 
+/** The fake feedback's recorder plus the injectable object itself. */
+interface FakeFeedback {
+  feedback: ScreenFeedback;
+  /** Options of every dialog asked, in order. */
+  dialogs: ConfirmDialogOptions[];
+  /** Toast messages requested, in order. */
+  notifications: string[];
+}
+
+/**
+ * CV-002: a fake ScreenFeedback. confirm records its options and resolves
+ * confirmResult; notify records the toast messages. window.confirm is also
+ * replaced with a counter so tests can prove the dialog goes through the
+ * injected confirm and never through the native one.
+ */
+function fakeFeedback(confirmResult: boolean): FakeFeedback & { nativeConfirms: () => number } {
+  const dialogs: ConfirmDialogOptions[] = [];
+  const notifications: string[] = [];
+  let native = 0;
+  window.confirm = (): boolean => {
+    native += 1;
+    return confirmResult;
+  };
+  return {
+    dialogs,
+    notifications,
+    nativeConfirms: () => native,
+    feedback: {
+      confirm: async (options) => {
+        dialogs.push(options);
+        return confirmResult;
+      },
+      notify: (message) => {
+        notifications.push(message);
+      },
+    },
+  };
+}
+
 async function mount(
   client: ApiClient,
   confirmResult = true,
-): Promise<{ container: HTMLElement; done: () => Promise<void> }> {
-  window.confirm = (): boolean => confirmResult;
+): Promise<{
+  container: HTMLElement;
+  done: () => Promise<void>;
+  dialogs: ConfirmDialogOptions[];
+  notifications: string[];
+  nativeConfirms: () => number;
+}> {
+  const fake = fakeFeedback(confirmResult);
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const done = startDrift(container, client);
+  const done = startDrift(container, client, fake.feedback);
   await done();
-  return { container, done };
+  return { container, done, dialogs: fake.dialogs, notifications: fake.notifications, nativeConfirms: fake.nativeConfirms };
 }
 
 function card(container: HTMLElement, source: string): HTMLElement {
@@ -213,6 +261,44 @@ test("a changed card groups changes by severity with impact lines", async () => 
   assert.ok(impacts.some((line) => line?.includes("Pages: customer-admin (users-table)")));
 });
 
+test("each severity group is headed by a ui-badge with the severity's tone", async () => {
+  const ALL: DriftReport = {
+    ...DEMO,
+    source: "all",
+    changes: [
+      change({ type: "COLUMN_REMOVED", column: "legacy" }),
+      change({
+        type: "COLUMN_TYPE_CHANGED",
+        severity: "REVIEW",
+        column: "amount",
+        before: "numeric(12,2) nullable",
+        after: "text nullable",
+      }),
+      change({ type: "COLUMN_ADDED", severity: "ADDITIVE", column: "note", after: "text nullable" }),
+    ],
+    impact: [],
+  };
+  const { client } = fakeClient([[ALL]]);
+  const { container } = await mount(client);
+  const allCard = card(container, "all");
+
+  const groups = [...allCard.querySelectorAll<HTMLElement>("[data-severity]")];
+  assert.deepEqual(
+    groups.map((g) => g.getAttribute("data-severity")),
+    ["BREAKING", "REVIEW", "ADDITIVE"],
+  );
+
+  const badges = groups.map((g) => g.querySelector<HTMLElement>("ui-badge"));
+  assert.deepEqual(badges.map((b) => b?.getAttribute("tone")), ["danger", "warning", "neutral"]);
+  assert.deepEqual(
+    badges.map((b) => b?.getAttribute("label")),
+    ["Breaking", "Needs review", "Additive"],
+  );
+
+  // The badges are upgraded components: the labels really render.
+  assert.equal(badges[0]?.shadowRoot?.querySelector('[part="badge"]')?.textContent, "Breaking");
+});
+
 test("only a changed source offers Accept as baseline", async () => {
   const { client } = fakeClient([[DEMO, BILLING, BROKEN]]);
   const { container } = await mount(client);
@@ -246,9 +332,24 @@ test("Check now runs a fresh check with getDrift(true)", async () => {
   assert.equal(container.querySelector("ui-card[data-source='demo']"), null, "fresh reports rendered");
 });
 
+test("accept goes through the injected confirm and sends nothing when it resolves false", async () => {
+  const { client, calls } = fakeClient([[DEMO]]);
+  const { container, done, dialogs, notifications, nativeConfirms } = await mount(client, false);
+
+  button(card(container, "demo"), "accept").click();
+  await done();
+
+  assert.deepEqual(calls, [{ method: "getDrift", args: [false] }], "a decline sends nothing");
+  assert.deepEqual(dialogs, [
+    { heading: "Accept new baseline?", message: acceptMessage(DEMO), tone: "default" },
+  ]);
+  assert.equal(nativeConfirms(), 0, "window.confirm is no longer used");
+  assert.deepEqual(notifications, [], "a decline toasts nothing");
+});
+
 test("accept sends the report's currentFingerprint after confirm, then re-checks", async () => {
   const { client, calls } = fakeClient([[DEMO], [BILLING]]);
-  const { container, done } = await mount(client);
+  const { container, done, dialogs, notifications, nativeConfirms } = await mount(client);
 
   button(card(container, "demo"), "accept").click();
   await done();
@@ -258,21 +359,15 @@ test("accept sends the report's currentFingerprint after confirm, then re-checks
     { method: "acceptDrift", args: ["demo", "cur-111"] },
     { method: "getDrift", args: [true] },
   ]);
-});
-
-test("a cancelled confirm sends no accept request", async () => {
-  const { client, calls } = fakeClient([[DEMO]]);
-  const { container, done } = await mount(client, false);
-
-  button(card(container, "demo"), "accept").click();
-  await done();
-
-  assert.deepEqual(calls, [{ method: "getDrift", args: [false] }], "nothing but the initial load");
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0]?.heading, "Accept new baseline?");
+  assert.equal(nativeConfirms(), 0, "window.confirm is no longer used");
+  assert.deepEqual(notifications, ["Baseline accepted"]);
 });
 
 test("confirming a rename sends the pair then re-checks", async () => {
   const { client, calls } = fakeClient([[DEMO], [BILLING]]);
-  const { container, done } = await mount(client);
+  const { container, done, notifications } = await mount(client);
 
   const rename = card(container, "demo").querySelector<HTMLElement>("ui-button[data-action='rename']");
   assert.ok(rename, "the rename candidate has a Confirm rename button");
@@ -286,11 +381,12 @@ test("confirming a rename sends the pair then re-checks", async () => {
     { method: "confirmRename", args: ["demo", "demo:users.user_name", "demo:users.username"] },
     { method: "getDrift", args: [true] },
   ]);
+  assert.deepEqual(notifications, ["Rename confirmed"]);
 });
 
 test("a failing accept shows the ApiError on that source's card", async () => {
   const { client } = fakeClient([[DEMO]], { acceptError: new ApiError(409, "A newer check exists") });
-  const { container, done } = await mount(client);
+  const { container, done, notifications } = await mount(client);
 
   button(card(container, "demo"), "accept").click();
   await done();
@@ -300,6 +396,7 @@ test("a failing accept shows the ApiError on that source's card", async () => {
   assert.ok(error, "the card carries an error area");
   assert.equal(error.hidden, false);
   assert.equal(error.textContent, "A newer check exists");
+  assert.deepEqual(notifications, [], "an error keeps the inline message, no toast");
   assert.equal(button(demoCard, "accept").hasAttribute("disabled"), false, "Accept is freed again");
 });
 

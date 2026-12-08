@@ -24,8 +24,10 @@ import com.example.dynamicmeta.data.SourceSchema;
 
 /**
  * Checks a dashboard spec. {@link #validateStructure(DashboardSpec)} checks
- * the shape: which fields a widget of each type must and must not have, and
- * simple bounds. {@link #validate(DashboardSpec)} runs that first and, when
+ * the shape: which fields a widget of each type must and must not have,
+ * simple bounds, and — when the spec carries one — the optional
+ * {@link DashboardInterpretation}. {@link #validate(DashboardSpec)} runs that
+ * first and, when
  * the shape is fine, checks every widget's query against the cached schema by
  * turning it into the same parameter map the data endpoints receive and
  * running the real parsers, so a valid spec is exactly a query the data API
@@ -42,7 +44,9 @@ import com.example.dynamicmeta.data.SourceSchema;
  * missing target column, a value that cannot be converted for the target
  * column) are reported as widget errors. Related filters work on kpis and
  * charts only: a table widget runs a plain row query, so the structure check
- * refuses a related filter on a table.
+ * refuses a related filter on a table. The interpretation's starting entity,
+ * when the spec carries one, is resolved against the cached schema the same
+ * way a widget's entity is.
  */
 public final class DashboardSpecValidator {
 
@@ -63,6 +67,9 @@ public final class DashboardSpecValidator {
     private static final int MAX_FIELDS = 12;
     private static final int MAX_LIMIT = 100;
     private static final int MAX_FILTERS = 10;
+    private static final int MAX_INTERPRETATION_TEXT_LENGTH = 200;
+    private static final int MAX_INTERPRETATION_FILTERS = 8;
+    private static final int MAX_INTERPRETATION_ASSUMPTIONS = 5;
 
     private final SchemaCache schemaCache;
     private final QueryParameterParser queryParameterParser;
@@ -104,6 +111,7 @@ public final class DashboardSpecValidator {
         }
         List<String> errors = new ArrayList<>();
         validateTitle(spec.title(), errors);
+        validateInterpretation(spec.interpretation(), errors);
         List<DashboardWidget> widgets = spec.widgets();
         if (widgets.isEmpty()) {
             errors.add("spec must have at least one widget");
@@ -132,6 +140,7 @@ public final class DashboardSpecValidator {
         }
         List<DashboardWidget> widgets = spec.widgets();
         List<String> errors = new ArrayList<>();
+        validateInterpretationEntity(spec.interpretation(), errors);
         for (int i = 0; i < widgets.size(); i++) {
             DashboardWidget widget = widgets.get(i);
             String prefix = prefix(widget, i);
@@ -392,6 +401,82 @@ public final class DashboardSpecValidator {
             errors.add("spec: title is required");
         } else if (title.length() > MAX_TITLE_LENGTH) {
             errors.add("spec: title must be at most " + MAX_TITLE_LENGTH + " characters, found " + title.length());
+        }
+    }
+
+    /**
+     * Bounds the optional interpretation: the restatement is required when an
+     * interpretation is present, every other text is plain display text of at
+     * most 200 characters, and the filter and assumption lists are capped. A
+     * spec without an interpretation (any older spec) checks nothing here.
+     * Whether the named starting entity exists is a schema question and is
+     * checked by {@link #validateInterpretationEntity}.
+     */
+    private static void validateInterpretation(DashboardInterpretation interpretation,
+                                               List<String> errors) {
+        if (interpretation == null) {
+            return;
+        }
+        String restated = interpretation.restated();
+        if (restated == null || restated.isBlank()) {
+            errors.add("interpretation: restated is required");
+        } else {
+            validateInterpretationText("restated", restated, errors);
+        }
+        validateInterpretationText("measure", interpretation.measure(), errors);
+        validateInterpretationText("from", interpretation.from(), errors);
+        validateInterpretationText("breakdown", interpretation.breakdown(), errors);
+        if (interpretation.filters().size() > MAX_INTERPRETATION_FILTERS) {
+            errors.add("interpretation: at most " + MAX_INTERPRETATION_FILTERS
+                    + " filters are allowed, found " + interpretation.filters().size());
+        }
+        for (String filter : interpretation.filters()) {
+            validateInterpretationText("filter", filter, errors);
+        }
+        if (interpretation.assumptions().size() > MAX_INTERPRETATION_ASSUMPTIONS) {
+            errors.add("interpretation: at most " + MAX_INTERPRETATION_ASSUMPTIONS
+                    + " assumptions are allowed, found " + interpretation.assumptions().size());
+        }
+        for (String assumption : interpretation.assumptions()) {
+            validateInterpretationText("assumption", assumption, errors);
+        }
+    }
+
+    /**
+     * One interpretation text is optional plain-language text, so only its
+     * length is checked: null and at most 200 characters are both acceptable.
+     */
+    private static void validateInterpretationText(String field, String text,
+                                                   List<String> errors) {
+        if (text != null && text.length() > MAX_INTERPRETATION_TEXT_LENGTH) {
+            errors.add("interpretation: " + field + " must be at most "
+                    + MAX_INTERPRETATION_TEXT_LENGTH + " characters, found " + text.length());
+        }
+    }
+
+    /**
+     * Resolves the interpretation's starting entity against the cached schema
+     * the same way a widget resolves its own: a {@code from} that is not a
+     * {@code source:entity} the data API knows is reported as
+     * {@code interpretation: unknown entity <from>}. An absent or blank
+     * {@code from} names no entity and passes.
+     */
+    private void validateInterpretationEntity(DashboardInterpretation interpretation,
+                                              List<String> errors) {
+        if (interpretation == null || interpretation.from() == null
+                || interpretation.from().isBlank()) {
+            return;
+        }
+        String from = interpretation.from();
+        int colon = from.indexOf(':');
+        if (colon <= 0) {
+            errors.add("interpretation: unknown entity " + from);
+            return;
+        }
+        try {
+            schemaCache.get(from.substring(0, colon)).entity(from.substring(colon + 1));
+        } catch (SourceNotFoundException | EntityNotFoundException exception) {
+            errors.add("interpretation: unknown entity " + from);
         }
     }
 

@@ -503,6 +503,55 @@ class DashboardSpecValidatorQueryTests {
                 "w1: related filters work on charts and KPIs, not tables");
     }
 
+    @Test
+    void interpretationFromUnknownEntityIsReported() {
+        // The interpretation names a starting entity the data API does not
+        // know; the error carries the interpretation prefix, like a widget's
+        // unknown entity carries its id.
+        DashboardInterpretation interpretation = new DashboardInterpretation(
+                "Total spend by month", "sum of amount", "orders:receipts",
+                List.of(), null, List.of());
+
+        DashboardValidationResult result = validator.validate(
+                new DashboardSpec(interpretation, "Spend",
+                        List.of(kpi("orders:expenses", "sum:amount", "sum_amount"))));
+
+        assertThat(result.errors()).containsExactly(
+                "interpretation: unknown entity orders:receipts");
+    }
+
+    @Test
+    void interpretationFromWithoutSourceIsReported() {
+        DashboardInterpretation interpretation = new DashboardInterpretation(
+                "Total spend", "sum of amount", "expenses", List.of(), null, List.of());
+
+        DashboardValidationResult result = validator.validate(
+                new DashboardSpec(interpretation, "Spend",
+                        List.of(kpi("orders:expenses", "sum:amount", "sum_amount"))));
+
+        assertThat(result.errors()).containsExactly("interpretation: unknown entity expenses");
+    }
+
+    @Test
+    void knownOrBlankInterpretationFromPassesQueryValidation() {
+        // A known entity of either source resolves; absent or blank names no
+        // entity and is not a query problem.
+        DashboardWidget widget = kpi("orders:expenses", "sum:amount", "sum_amount");
+        for (DashboardInterpretation interpretation : List.of(
+                new DashboardInterpretation("Total spend", null, null, List.of(), null, List.of()),
+                new DashboardInterpretation("Total spend", "sum of amount", "   ",
+                        List.of(), null, List.of()),
+                new DashboardInterpretation("Total spend", "sum of amount", "orders:expenses",
+                        List.of(), null, List.of()),
+                new DashboardInterpretation("Total spend", "sum of amount", "crm:customers",
+                        List.of(), null, List.of()))) {
+            DashboardValidationResult result = validator.validate(
+                    new DashboardSpec(interpretation, "Spend", List.of(widget)));
+
+            assertThat(result.errors()).isEmpty();
+        }
+    }
+
     private static void seed() throws Exception {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL(URL);
