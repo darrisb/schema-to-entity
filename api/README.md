@@ -760,7 +760,7 @@ Every successful data API response (`/api/data/**`) carries the `X-Schema-Versio
 
 ## Dashboards (ask a question)
 
-The `com.example.dynamicmeta.dashboard` package adds an ask-a-question endpoint: the caller sends a natural-language question, the configured LLM answers with a **dashboard spec** — a JSON description of widgets and the aggregate query behind each — and the API validates that spec against the cached schema before returning it. The LLM never produces numbers or HTML, only a spec, and every number a dashboard shows later comes from the normal read-only data API. A question may carry the spec currently on screen as `previous`, turning it into a follow-up that updates that dashboard, and an optional second endpoint turns a finished spec's widget queries into checked per-widget **data summaries** (`dashboard-summaries-enabled`).
+The `com.example.dynamicmeta.dashboard` package adds an ask-a-question endpoint: the caller sends a natural-language question, the configured LLM answers with a **dashboard spec** — a JSON description of widgets and the aggregate query behind each, opening with an optional **interpretation**: the model's own plain-language account of what it understood — and the API validates that spec against the cached schema before returning it. The LLM never produces numbers or HTML, only a spec, and every number a dashboard shows later comes from the normal read-only data API. A question may carry the spec currently on screen as `previous`, turning it into a follow-up that updates that dashboard, and an optional second endpoint turns a finished spec's widget queries into checked per-widget **data summaries** (`dashboard-summaries-enabled`).
 
 ```yaml
 schema-to-entity:
@@ -780,13 +780,21 @@ curl -X POST http://localhost:8080/api/dashboards/generate \
   -d '{"question": "Show revenue by month for paid invoices"}'
 ```
 
-The body may also carry `previous` — the spec currently on screen — which turns the question into a **follow-up** that refines the dashboard in place ("add refunds", "make it quarterly"). The prompt then includes the previous spec as JSON and the rule to return the **complete updated spec**, keeping the widgets the user did not ask to change with the same ids. A `previous` spec that fails structural validation, or that cannot be read as a spec at all, is ignored — the question is answered as a new one — never rejected.
+The body may also carry `previous` — the spec currently on screen — which turns the question into a **follow-up** that refines the dashboard in place ("add refunds", "make it quarterly"). The prompt then includes the previous spec as JSON and the rule to return the **complete updated spec**, keeping the widgets the user did not ask to change with the same ids and updating the interpretation to restate what the whole updated dashboard answers. A `previous` spec that fails structural validation, or that cannot be read as a spec at all, is ignored — the question is answered as a new one — never rejected.
 
 A validated spec comes back with `200`:
 
 ```json
 {
   "spec": {
+    "interpretation": {
+      "restated": "Paid revenue per month since January 2026",
+      "measure": "sum of amount",
+      "from": "billing:invoices",
+      "filters": ["status is paid", "created on or after 2026-01-01"],
+      "breakdown": "by month",
+      "assumptions": ["revenue means paid invoices"]
+    },
     "title": "Revenue by month",
     "widgets": [
       { "id": "w1", "type": "line-chart", "title": "Revenue by month",
@@ -804,6 +812,8 @@ A validated spec comes back with `200`:
   "attempts": 1
 }
 ```
+
+A spec from before the interpretation, or an answer that omitted it, simply carries no `interpretation` member (or a null one) and stays valid.
 
 | Status | When |
 |---|---|
@@ -849,6 +859,14 @@ The server validates the spec with the same validator, runs every widget query i
 
 ```json
 {
+  "interpretation": {
+    "restated": "Paid revenue per month since January 2026",
+    "measure": "sum of amount",
+    "from": "billing:invoices",
+    "filters": ["status is paid", "created on or after 2026-01-01"],
+    "breakdown": "by month",
+    "assumptions": ["revenue means paid invoices"]
+  },
   "title": "Revenue overview",
   "widgets": [
     { "id": "w1", "type": "kpi", "title": "Revenue by month",
@@ -869,6 +887,7 @@ The server validates the spec with the same validator, runs every widget query i
 
 | Field | Meaning |
 |---|---|
+| `interpretation` | Optional. What the model understood before it built any widget — see "Interpretation" below. |
 | `title` | Dashboard title, required, at most 120 characters. |
 | `widgets` | Between 1 and 8 widgets. |
 | `id` | Widget id, `[a-z0-9_-]{1,32}`, unique in the spec. |
@@ -888,14 +907,31 @@ The server validates the spec with the same validator, runs every widget query i
 
 Output names follow the aggregate endpoint, so a widget's `x`/`y` are the column names the query's rows actually carry: a kpi with `metrics: ["sum:amount"]` shows `y: ["sum_amount"]`, and a chart grouping by `department_id->name` shows `x: "department_id_name"`.
 
+#### Interpretation
+
+The optional `interpretation` object is what the model understood *before* it built any widget: `restated` — the question in one plain sentence; `measure` — the measure as function and column ("sum of amount"); `from` — the `source:entity` the answer starts from; `filters` — every filter it applies, in plain words, dates included; `breakdown` — how the measure is broken down ("by month"); `assumptions` — the assumptions it made. The prompt requires the widgets to match the interpretation exactly, so a wrong reading of the question shows up in this one place instead of hiding inside the widgets, and the console renders it as an "I understood" panel above the dashboard (see the Ask screen in console/README.md). A follow-up updates it with the spec.
+
+Everything in it is bounded plain display text, never SQL: `restated` is required when an interpretation is present, each text is at most 200 characters, `filters` at most 8 and `assumptions` at most 5, and a non-blank `from` must name an entity the cached schema knows — otherwise the spec fails validation like any unknown widget field ("interpretation: unknown entity billing:ghosts"). A spec without an interpretation at all — any older spec — validates exactly as before.
+
 ### Validation rules
 
 Validation runs in two stages and collects every problem instead of stopping at the first, so the messages can be sent back to the LLM:
 
-1. **Structure** — the shape above: required fields, widget types, formats, id pattern and uniqueness, widget, title and description lengths, widget count, limits, filter count and the per-type rules (a kpi needs at least one metric, no `fields` and exactly one `y`; a bar-chart or line-chart needs at least one group, one metric and an `x`; a table has no `metrics` or `groupBy` and 1–12 `fields`).
-2. **Query** — each widget's query is checked against the cached schema. The widget is turned into the same parameter map the data endpoints receive (comma-joined `group`, `metric` and `fields`, every filter under its own key, then `sort` and `limit`) and run through the very parsers those endpoints use, so **a valid spec is exactly a query the data API accepts**: an unknown entity, column, bucket or filter value, too many filters or a bad value conversion all fail with the endpoint's own messages. Chart `x`/`y` names must match the output names the query would actually return, resolved through the same aggregate builder the endpoint uses. A related group resolves through the same graph resolver the aggregate endpoint uses — a proposed link, a missing target column or a non-combinable cross-source metric is reported as a widget error, and with the graph unavailable related groups fail exactly as they do on the endpoint. A related filter resolves the same way, its value converts against the target column, and a table widget's related filter is refused ("related filters work on charts and KPIs, not tables").
+1. **Structure** — the shape above: required fields, widget types, formats, id pattern and uniqueness, widget, title and description lengths, widget count, limits, filter count and the per-type rules (a kpi needs at least one metric, no `fields` and exactly one `y`; a bar-chart or line-chart needs at least one group, one metric and an `x`; a table has no `metrics` or `groupBy` and 1–12 `fields`). The interpretation is bounded here too: `restated` required when present, every text at most 200 characters, at most 8 filters and 5 assumptions.
+2. **Query** — each widget's query is checked against the cached schema. The widget is turned into the same parameter map the data endpoints receive (comma-joined `group`, `metric` and `fields`, every filter under its own key, then `sort` and `limit`) and run through the very parsers those endpoints use, so **a valid spec is exactly a query the data API accepts**: an unknown entity, column, bucket or filter value, too many filters or a bad value conversion all fail with the endpoint's own messages. Chart `x`/`y` names must match the output names the query would actually return, resolved through the same aggregate builder the endpoint uses. A related group resolves through the same graph resolver the aggregate endpoint uses — a proposed link, a missing target column or a non-combinable cross-source metric is reported as a widget error, and with the graph unavailable related groups fail exactly as they do on the endpoint. A related filter resolves the same way, its value converts against the target column, and a table widget's related filter is refused ("related filters work on charts and KPIs, not tables"). The interpretation's `from`, when it names one, resolves against the cached schema here, reported as `interpretation: unknown entity <from>`.
 
 If the first answer fails, every error is sent back to the LLM for exactly one correcting turn; a second failure ends with `422` and the errors. Nothing from the question or the model is ever turned into SQL: widget text only flows through these parameter maps, and values are JDBC bound parameters.
+
+### The prompt
+
+Generation sends the LLM two chat messages: a system message carrying the spec format above, a fixed rule list, **today's date** and the compact schema summary of every configured source (names, labels and descriptions only — never row data or sampled values), and a user message that is the question exactly as the caller sent it. A follow-up appends the follow-up rule and the previous spec to the system message; the correcting turn appends the validation errors. The rules the model is given:
+
+- **Fill the interpretation before the widgets** — restate the question, name the measure, starting entity, every filter (dates included) and the breakdown, list assumptions — then build widgets that match it exactly.
+- **Questions may be spoken**: ignore filler words and politeness, and turn relative dates ("this year", "last quarter", "past 90 days", "since January", "year to date") into exact date filters using today's date. This is what lets the voice console send a spoken question verbatim and still get dated widgets.
+- One widget per thing asked, **1 to 4 widgets** unless the user asks for more, and no tables the user did not ask for.
+- Start from the table that holds the measure (for amounts per customer, the invoices or orders table), filtering or grouping through the customer link; money often lives on a child table, so sum it there and group by the parent's date with `fk->date:month`.
+- Prefer line-chart for values over time, bar-chart for categories, kpi for single totals, table for lists; use date buckets (`column:month`) for time questions; related groups `fk_column->target_column` and related filters `operator.fk_column->target_column` to show names instead of ids and to filter through a link.
+- Output names follow the aggregate endpoint; return only one JSON object, no prose, no code fences; use only entities, columns and relationships listed in the summary; never invent numbers; widget descriptions carry no numbers.
 
 ### Configuration
 
@@ -909,7 +945,7 @@ If the first answer fails, every error is sent back to the LLM for exactly one c
 | `schema-to-entity.dashboard-llm-timeout` | `300s` | Connect and read timeout of the chat request. Local reasoning models can need minutes on a large question; a timeout is reported as "The model did not answer within N seconds". |
 | `schema-to-entity.dashboard-llm-disable-thinking` | `false` | Sends `chat_template_kwargs: {enable_thinking: false}` so reasoning models (Qwen-style templates on llama.cpp or vLLM) answer without a thinking phase. Much faster; leave off for servers that reject unknown request fields. |
 
-**Security:** everything about a generation leaves the machine — the prompt sends the question plus the schema summary of every configured source (table and column names, overlay labels and descriptions; never row data or sampled values) to `dashboard-llm-url`, so use a local or otherwise trusted LLM server. A follow-up additionally sends the previous spec (a description of those same tables and queries). The summary endpoint sends each widget's title, description and its **aggregated facts** — the labels and numbers the server computed from the widget's own rows, never the rows themselves — and a sentence mentioning a number no fact backs is dropped before it is returned. The endpoint has no authentication or CORS mapping of its own, like the other admin endpoints, and is registered only when `dashboard-enabled` and `llm-enabled` are true. Validation checks that a widget's query *can* run, not that it measures what the question meant — the LLM can still pick the wrong metric (counting unpaid invoices as revenue, say) even when the spec is valid, and the summary number check cannot catch that; see Known Issues #16.
+**Security:** everything about a generation leaves the machine — the prompt sends the question plus today's date plus the schema summary of every configured source (table and column names, overlay labels and descriptions; never row data or sampled values) to `dashboard-llm-url`, so use a local or otherwise trusted LLM server. A follow-up additionally sends the previous spec (a description of those same tables and queries). The summary endpoint sends each widget's title, description and its **aggregated facts** — the labels and numbers the server computed from the widget's own rows, never the rows themselves — and a sentence mentioning a number no fact backs is dropped before it is returned. The endpoint has no authentication or CORS mapping of its own, like the other admin endpoints, and is registered only when `dashboard-enabled` and `llm-enabled` are true. Validation checks that a widget's query *can* run, not that it measures what the question meant — the LLM can still pick the wrong metric (counting unpaid invoices as revenue, say) even when the spec is valid, and the summary number check cannot catch that; see Known Issues #16.
 
 ## LLM and assistant access
 

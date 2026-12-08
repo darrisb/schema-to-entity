@@ -2,8 +2,8 @@
 
 A plain TypeScript + Vite single-page app with **no framework** (no Angular,
 React or Vue). It renders native Web Components (`ui-button`, `ui-card`,
-`ui-text`, `ui-input`, `ui-dropdown`, `ui-table`, `ui-kpi`, `ui-bar-chart`,
-`ui-line-chart`) from the vendored `@visual-ui/*` packages in
+`ui-text`, `ui-input`, `ui-dropdown`, `ui-table`, `ui-badge`, `ui-kpi`,
+`ui-bar-chart`, `ui-line-chart`) from the vendored `@visual-ui/*` packages in
 [`vendor/`](vendor/README.md). The app is a hash
 router (`src/router.ts`) over six screens, each owning a folder under `src/`
 with its logic split so the pure parts are testable without a browser:
@@ -12,10 +12,16 @@ with its logic split so the pure parts are testable without a browser:
 - `<screen>/screen.ts` — thin controller: fetch, wire events, build elements.
 - `relationships/view.ts` — element building for that screen (the only screen
   that splits rendering out of `screen.ts`).
-- `dashboard/spec.ts`, `dashboard/render.ts` and `dashboard/speech.ts` — pure
-  widget-URL building and row shaping, widget element building (cards, the
-  description line, the summary area and its facts toggle), and the
-  microphone button of the Ask screen.
+- `dashboard/spec.ts`, `dashboard/render.ts`, `dashboard/facts.ts`,
+  `dashboard/read-aloud.ts` and `dashboard/speech.ts` — pure widget-URL
+  building and row shaping, widget element building (cards, the description
+  line, the summary area and its facts toggle, the interactive charts), the
+  readable formatting of the checked facts, the text the **Read aloud**
+  button speaks, and the microphone button of the Ask screen.
+- `src/feedback.ts` and `src/theme-toggle.ts` — app-wide modules outside the
+  screens: the injectable confirm-dialog/toast pair every write screen uses
+  and the header's light/dark theme switch (see "Feedback: dialogs, toasts
+  and badges" and "Theme and dark mode" below).
 - `<screen>/__tests__/` — `node:test` suites; DOM tests run under happy-dom
   through `src/test-support/dom.ts`.
 
@@ -33,7 +39,7 @@ It only calls Schema to Entity's own `/api/...` endpoints with relative URLs
 
 | Route | What it does |
 | --- | --- |
-| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first, charts two columns wide, tables full width) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. Each card shows the widget's spec description under its title, a **Show query** toggle and, after the `POST /api/dashboards/summary` pass, a checked summary sentence with a **Facts** button toggling the numbers behind it — see the Ask section below. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. While a dashboard is on screen the button reads **Update dashboard** and each further question is sent with the current spec as `previous`, refining the dashboard in place; **New dashboard** clears it so the next question starts fresh. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition, with a
+| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first, charts two columns wide, tables full width) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. When the spec carries an interpretation, a muted **I understood** panel sits above the widgets (see below). Each card shows the widget's spec description under its title, a **Show query** toggle and, after the `POST /api/dashboards/summary` pass, a checked summary sentence with a **Facts** button toggling the numbers behind it — see the Ask section below. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. While a dashboard is on screen the button reads **Update dashboard** and each further question is sent with the current spec as `previous`, refining the dashboard in place; **New dashboard** clears it so the next question starts fresh. Clicking a point on a chart drills down (see below), and a **Read aloud** button beside the title speaks the dashboard. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition, with a
 visible transcript and a cancelable countdown before it generates. |
 | `#/relationships` | Lists proposed relationships grouped by status (from `GET /api/graph`) with Confirm/Reject buttons. Decisions go through `PUT /api/graph/overlay/relationships` (Undo sends status `null`) and Remove through `DELETE /api/graph/overlay/relationships`, then the document reloads. A Refresh button re-fetches (also the escape hatch for a hung request). |
 | `#/links` | Form to assert a manual link between two columns (entity and column pickers are `ui-dropdown`s refilled per selection), plus the list of existing manual links with Remove buttons. Validation is local first, so an invalid pair sends no request. |
@@ -65,13 +71,15 @@ rather than redrawn.
 
 Widgets render in one grid: the KPI tiles share a full-width row at the top,
 charts take the next rows two columns wide (one column below 900px) with a
-fixed 280px drawing height, and tables span the full width. The screen
-fetches the schema graph **once per dashboard** to type the table columns
-(NUMBER as numbers, DATE/TIMESTAMP as dates, and — when the widget formats
-currency — money-named NUMBER columns as currency); a graph failure just
-leaves the columns plain. Each widget card is a `ui-card` titled with the
-widget title; the spec's `description`, when present, shows under the title
-as muted text, and a footer row at the card's right edge holds the
+fixed 280px drawing height, and tables span the full width; each group keeps
+its spec order. The screen fetches the schema graph **once per dashboard** to
+type the table columns (NUMBER as numbers, DATE/TIMESTAMP as dates, BOOLEAN as
+explicit text, and — when the widget formats currency — money-named NUMBER
+columns as currency); a graph failure just leaves the columns plain. Bar and
+line charts carry the `interactive` attribute, so their points respond to
+clicks (see "Drilling down from a chart" below). Each widget card is a `ui-card` titled
+with the widget title; the spec's `description`, when present, shows under the
+title as muted text, and a footer row at the card's right edge holds the
 card's buttons: **Show query** toggles the read-only URL the tile actually
 fetches, and (once summaries arrive) **Facts** sits beside it. The bound
 page total of a table (`data-bound-total`) lets `ui-table` show its
@@ -94,6 +102,68 @@ answers `404`, the console treats that as "no summaries" and the notes
 quietly disappear. A failed call is a small muted note per card: charts and
 tables are never hidden because a summary failed.
 
+### Readable facts
+
+Fact lines are formatted for a reader by `dashboard/facts.ts`, not dumped
+as raw `sum_amount_total 8420000` pairs. Known fact names read as words
+(`FACT_LABELS`: Value, Rows, Total, Highest, Lowest, Points, First, Last,
+Top share, Change, Biggest increase, Biggest decrease — matched exactly or
+on a trailing segment, since the server names a chart fact after its
+measure), and each number is printed by what it means: `_pct` facts as
+percentage points ("Top share: 46.2%"), `change_pct` with its sign
+("Change: +153%", "-4.1%"), row and point counts as plain integers, and
+everything else through the library's `formatValue` in the widget's own
+format — currency as "Total: $40,666,508.72", numbers as "1,234.5". A fact
+with a point label reads "Highest: Nov 2026 — $2,708,725.63". The screen
+loads the library formatter (`loadValueFormatter`, resolved from the module
+cache in the browser) before drawing summaries; until it is in place,
+`formatFact` uses a fixed mirror of the library's exact style, so an
+unprimed formatter can never print a differently shaped number.
+
+### The interpretation panel
+
+When the spec carries an interpretation (see "Dashboards" in
+api/README.md), a muted panel sits above the widget grid: **"I
+understood:"** followed by the restated question, one small neutral
+outline `ui-badge` per plain-language filter plus the breakdown, and a
+short muted **"Assuming:"** list when the answer named assumptions. The
+text is bounded plain display text checked by the spec validator, and
+every line reaches the DOM through `textContent` or a `ui-badge` label —
+never `innerHTML`. The panel is hidden entirely when the spec has no
+interpretation (older answers, or ones that omitted it), and because the
+whole dashboard is rebuilt per answer, a follow-up replaces the panel
+with the updated spec's interpretation.
+
+### Drilling down from a chart
+
+Bar and line charts are built with the vendored components' `interactive`
+attribute, so clicking (or keyboard-activating) a point dispatches a
+bubbling `point-click` event carrying `{category, label, field, value,
+index}`. One delegated listener on the results area turns a click into
+the question **"Break down <widget title> for <label>"** (the event's
+axis-formatted label, falling back to the raw category), puts it in the
+question box and generates it exactly like an **Update dashboard** press
+— a follow-up on the current spec, so the interpretation panel and the
+summaries refresh with the answer. Clicks are ignored while a dashboard
+is still being built, and events that come from no chart on screen or
+carry no usable label do nothing.
+
+### Reading the dashboard aloud
+
+A ghost **Read aloud** button shares the title row beside the dashboard
+title and speaks the dashboard through the browser's own speech synthesis
+(`dashboard/read-aloud.ts`) — no audio files, no server round-trip. The
+spoken text is the title, then the summaries currently on screen in
+widget order, numbers exactly as written (they were already checked
+against the real queries); widgets without a summary are skipped. The
+button appears only once the summary pass has shown its first summary and
+only when the runtime offers `speechSynthesis` at all (happy-dom does
+not, so tests inject a fake). While a reading runs the button reads
+**Stop** and pressing it cancels; starting a new question, a new
+dashboard or a drill-down cancels whatever was being read, and an
+utterance that finishes or errors on its own returns the label to
+**Read aloud** so the button never sticks on a silence.
+
 ### Voice input
 
 The 🎤 Speak button uses the browser's built-in speech recognition
@@ -114,7 +184,11 @@ while a dashboard is on screen). Typing in or focusing the question box, or
 pressing Cancel, stops the countdown and leaves the text for editing. The
 countdown runs on injectable timers (`startAsk`'s `AskTimers` argument) so
 tests can fake its seconds. The console holds no audio and no transcripts:
-recognition happens entirely in the browser.
+recognition happens entirely in the browser. Nothing preprocesses the words —
+the transcript goes to the API as typed, and it is the generation prompt that
+knows questions may be spoken: it tells the model to ignore filler words and
+politeness and to turn relative dates ("last quarter", "past 90 days") into
+exact date filters using today's date (see "The prompt" in api/README.md).
 
 ### Pointing the dashboard LLM at a local llama.cpp server
 
@@ -144,6 +218,50 @@ Under docker-compose the API runs in a container, so the compose file points
 `DASHBOARD_LLM_URL` at the host via `http://host.docker.internal:8080/v1` by
 default; run `llama-server` on the host port 8080 or set the variable to your
 server's address.
+
+## Feedback: dialogs, toasts and badges
+
+Every screen talks back through the shared `src/feedback.ts`, which wraps the
+vendored library's `confirmDialog` and `showToast` behind one injectable
+`ScreenFeedback` parameter (`{ confirm, notify }`) so DOM tests can hand in
+fakes instead of a live modal or real toast timers. In the browser both reach
+the library through a dynamic import that resolves from the module cache
+`main.ts` already filled.
+
+- **Dialogs:** destructive or consequential actions ask through the modal
+  `ui-dialog` (`confirmDialog({heading, message, confirmLabel, cancelLabel,
+  tone})`, resolving `Promise<boolean>`) instead of `window.confirm`. The
+  drift screen's **Accept as baseline** is the confirm-guarded one — heading
+  "Accept new baseline?" with the report's fingerprint message, default tone
+  — and declining sends no request at all.
+- **Toasts:** every successful write answers with a short success-toned toast
+  on the shared `ui-toaster`: "Relationship confirmed", "Relationship
+  rejected", "Decision cleared", "Relationship removed", "Link created",
+  "Link removed", "Label saved", "Label cleared", "Baseline accepted",
+  "Rename confirmed". Errors never toast — each screen keeps them in its own
+  inline error area.
+- **Badges:** `ui-badge` pills carry review state: on the relationships
+  screen every card shows its status in the review tone (Proposed `warning`,
+  Confirmed `success`, Declared `neutral`, Rejected `danger`) plus a neutral
+  outline origin badge; the drift screen heads each change group with its
+  severity badge (`BREAKING` danger, `REVIEW` warning, `ADDITIVE` neutral);
+  and the Ask screen's interpretation panel uses neutral outline badges for
+  the filters and breakdown. Labels arrive as attributes and the component
+  renders them as text, never HTML.
+
+## Theme and dark mode
+
+`main.ts` applies the library's `installNeutralTheme()` — the black-and-white
+theme tokens — before the first render, so the whole console paints through
+them. The tokens react to a `data-theme` attribute on `<html>`, and
+`src/theme-toggle.ts` owns it: a ghost `ui-button` in the app header labelled
+with the theme it would switch to ("Dark mode" / "Light mode", with an
+`aria-label` saying the same). On load the saved choice is applied, falling
+back to the system preference (`prefers-color-scheme`); pressing the button
+flips `data-theme` between `light` and `dark` and remembers the choice in
+`localStorage` under `console-theme`. Storage access is wrapped in try/catch,
+so private mode or blocked storage costs only a non-remembering toggle, never
+a broken page.
 
 ## Running in Docker
 
@@ -211,8 +329,8 @@ including the Docker build. To upgrade (also documented in
 4. Run `npm install` in `console/` (refreshes `package-lock.json`), then
    `npm test` and `npm run build` here to verify.
 
-The currently vendored version is **0.4.0**, whose neutral theme
-(`installNeutralTheme()`) is applied by `src/main.ts`; the light/dark switch
-lives in `src/theme-toggle.ts` — a ghost `ui-button` in the header that flips
-`data-theme` on `<html>` and remembers the choice in `localStorage` (falling
-back to the system preference).
+The currently vendored version is **0.4.0**. The console builds on what it
+adds: the neutral theme (`installNeutralTheme()`, see "Theme and dark mode"),
+`ui-badge`, `confirmDialog` and `showToast` (see "Feedback: dialogs, toasts
+and badges"), and the charts' `interactive` attribute with its `point-click`
+event (see "Drilling down from a chart").
