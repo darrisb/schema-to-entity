@@ -1907,3 +1907,161 @@ test("CV-008: with the window offering speechSynthesis, startAsk wires it up by 
     delete scope.speechSynthesis;
   }
 });
+
+// CV-009: clicking a bar or a line-chart point drills into that item through
+// the same follow-up path as the Update dashboard button.
+
+/**
+ * Dispatches what the vendored interactive charts dispatch: a bubbling,
+ * composed point-click CustomEvent on the chart element with the point detail.
+ */
+function clickPoint(
+  chart: HTMLElement,
+  detail: { label: string; category?: string },
+): void {
+  chart.dispatchEvent(
+    new CustomEvent("point-click", {
+      bubbles: true,
+      composed: true,
+      detail: {
+        category: detail.category ?? "",
+        label: detail.label,
+        field: "sum_amount",
+        value: 2104331.2,
+        index: 2,
+      },
+    }),
+  );
+}
+
+test("CV-009: a bar click puts the drill question in the box and follows up on the current spec", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+  await ask(container, done, "revenue by month");
+
+  const chart = container.querySelector<HTMLElement>(
+    "ui-bar-chart[data-widget='w2']",
+  );
+  assert.ok(chart, "the bar chart is on screen");
+  clickPoint(chart, { label: "Mar 2026", category: "2026-03" });
+
+  assert.equal(
+    questionInput(container).value,
+    "Break down Revenue by month for Mar 2026",
+    "the click builds the drill question from the widget title and the label",
+  );
+  await done();
+
+  assert.deepEqual(
+    fake.generated,
+    ["revenue by month", "Break down Revenue by month for Mar 2026"],
+    "the drill question runs as a generation",
+  );
+  assert.deepEqual(
+    fake.sentPrevious,
+    [null, SPEC],
+    "it is sent as a follow-up, exactly like the Update dashboard button",
+  );
+  assert.equal(
+    fake.summarySpecs.length,
+    2,
+    "the summary pass runs again for the drilled dashboard",
+  );
+  assert.deepEqual(
+    widgetIds(container),
+    ["w1", "w2", "w3", "w4"],
+    "the answer replaces the dashboard",
+  );
+});
+
+test("CV-009: a line-chart click with no label falls back to the raw category, and an empty detail drills nothing", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+  await ask(container, done, "revenue by month");
+
+  const bar = container.querySelector<HTMLElement>(
+    "ui-bar-chart[data-widget='w2']",
+  );
+  assert.ok(bar);
+  clickPoint(bar, { label: "  ", category: "" });
+  assert.equal(fake.generated.length, 1, "a detail without any text is ignored");
+  assert.equal(
+    questionInput(container).value,
+    "revenue by month",
+    "the box keeps the previous question",
+  );
+
+  const line = container.querySelector<HTMLElement>(
+    "ui-line-chart[data-widget='w3']",
+  );
+  assert.ok(line, "the line chart is on screen");
+  clickPoint(line, { label: "", category: "2026-04" });
+  await done();
+
+  assert.deepEqual(
+    fake.generated,
+    ["revenue by month", "Break down Count trend for 2026-04"],
+    "the empty axis label falls back to the raw category",
+  );
+});
+
+test("CV-009: clicks while a dashboard is being built are ignored and work again once it is up", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+  await ask(container, done, "revenue by month");
+
+  const chart = container.querySelector<HTMLElement>(
+    "ui-bar-chart[data-widget='w2']",
+  );
+  assert.ok(chart);
+
+  // Hold the follow-up's answer back: the dashboard is being built again.
+  const original = fake.client.generateDashboard;
+  let releaseGenerate: ((result: DashboardResult) => void) | undefined;
+  const held: { question: string; previous: DashboardSpec | null }[] = [];
+  fake.client.generateDashboard = (question, previous) => {
+    held.push({ question, previous: previous ?? null });
+    return new Promise<DashboardResult>((resolve) => {
+      releaseGenerate = resolve;
+    });
+  };
+
+  questionInput(container).value = "top customers";
+  generateButton(container).click();
+  assert.equal(held.length, 1, "the held-up follow-up is in flight");
+
+  clickPoint(chart, { label: "Mar 2026", category: "2026-03" });
+  assert.equal(
+    questionInput(container).value,
+    "top customers",
+    "the ignored click does not overwrite the question box",
+  );
+  assert.equal(held.length, 1, "no second request is queued while the dashboard builds");
+
+  releaseGenerate?.({ spec: SPEC, errors: [], attempts: 1 });
+  await done();
+  assert.deepEqual(
+    held,
+    [{ question: "top customers", previous: SPEC }],
+    "the held question itself ran as the follow-up on the current spec",
+  );
+  fake.client.generateDashboard = original;
+
+  // With the new dashboard on screen, a click drills again.
+  const fresh = container.querySelector<HTMLElement>(
+    "ui-bar-chart[data-widget='w2']",
+  );
+  assert.ok(fresh, "the redrawn chart is on screen");
+  clickPoint(fresh, { label: "Apr 2026", category: "2026-04" });
+  await done();
+  assert.deepEqual(
+    fake.generated,
+    ["revenue by month", "Break down Revenue by month for Apr 2026"],
+    "clicks are live again once generation finished",
+  );
+  assert.deepEqual(
+    fake.sentPrevious,
+    [null, SPEC],
+    "the new drill follows up on the current spec",
+  );
+});

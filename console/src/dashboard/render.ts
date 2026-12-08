@@ -5,7 +5,7 @@
  * ui-line-chart or ui-table) with exactly the attributes the vendored
  * components document: aggregate widgets bind rows through value-field /
  * x-field / y-field(s), charts carry the boolean interactive attribute (the
- * point-click events a later drill-down task listens for), and tables
+ * point-click events the screen's CV-009 drill-down listens for), and tables
  * declare their columns from the spec's fields. Given the schema graph, a
  * table column is typed from its graph category — NUMBER -> number, DATE and
  * TIMESTAMP -> date, BOOLEAN -> text — and a NUMBER column whose name reads

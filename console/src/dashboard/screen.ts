@@ -81,6 +81,17 @@
  * while a reading runs it reads 'Stop' and pressing it cancels. Starting a
  * new dashboard — generating or clearing — cancels whatever was being read.
  *
+ * CV-009: clicking a bar or a line-chart point drills down. The vendored
+ * interactive charts dispatch a bubbling point-click on the widget element,
+ * so one delegated listener on the results area covers every chart: the click
+ * turns into the question 'Break down <widget title> for <label>' (the detail
+ * label, falling back to its raw category), which is placed in the question
+ * box and generated exactly like an Update dashboard press — a follow-up on
+ * the current spec, so the interpretation panel and the summaries refresh
+ * with the answer. Clicks while a dashboard is still being built are ignored,
+ * and so are events that do not come from a chart on screen or carry no
+ * usable label.
+ *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
  */
@@ -137,6 +148,37 @@ const defaultTimers: AskTimers = {
 
 /** CV-007: seconds the spoken question waits on screen before it generates. */
 const VOICE_COUNTDOWN_SECONDS = 3;
+
+/**
+ * CV-009: the detail the vendored interactive charts dispatch with their
+ * point-click CustomEvent (label is the axis-formatted category, category the
+ * raw value). The package does not export the type, so it is restated here;
+ * only the two texts the drill question is built from are read.
+ */
+interface ChartPointClickDetail {
+  category: string;
+  label: string;
+  field: string;
+  value: number;
+  index: number;
+}
+
+/** The point-click detail of an event; null unless it carries the two texts. */
+function pointClickDetail(event: Event): ChartPointClickDetail | null {
+  if (!(event instanceof CustomEvent)) {
+    return null;
+  }
+  const detail: unknown = event.detail;
+  if (
+    typeof detail !== "object" ||
+    detail === null ||
+    typeof (detail as ChartPointClickDetail).label !== "string" ||
+    typeof (detail as ChartPointClickDetail).category !== "string"
+  ) {
+    return null;
+  }
+  return detail as ChartPointClickDetail;
+}
 
 /**
  * The last five questions that produced a dashboard, newest first, kept in
@@ -401,6 +443,13 @@ export function startAsk(
   let currentSpec: DashboardSpec | null = null;
 
   /**
+   * CV-009: true from the moment a generate runs until its dashboard is fully
+   * on screen (the same window in which the button is disabled); chart clicks
+   * that land inside it are ignored rather than queueing a second build.
+   */
+  let generating = false;
+
+  /**
    * Counts the dashboards this screen has started over. Clearing the results
    * while a generate is in flight raises it, so the answer of a discarded
    * dashboard is dropped instead of repopulating the cleared screen.
@@ -574,6 +623,56 @@ export function startAsk(
     ].slice(0, 5);
     renderQuickPicks();
   }
+
+  /**
+   * CV-009: drills into one chart click. The clicked chart's data-widget id
+   * names the widget on screen; its title and the event's label (falling back
+   * to the raw category when the chart had no formatted one) build the
+   * question 'Break down <widget title> for <label>'. It goes into the box and
+   * generates through the same path as the Update dashboard button, so it is
+   * sent as a follow-up on the current spec and the interpretation and the
+   * summaries refresh with the answer. Ignored: clicks while a dashboard is
+   * being built, events from anything that is not a chart on screen, and
+   * details without a usable label.
+   */
+  function drillInto(event: Event): void {
+    if (generating) {
+      return;
+    }
+    // point-click is dispatched on the chart host element, which reaches the
+    // listener as the event target.
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) {
+      return;
+    }
+    const chart = target.closest<HTMLElement>("[data-widget]");
+    if (chart === null) {
+      return;
+    }
+    const id = chart.getAttribute("data-widget");
+    const widget = dashboard.find((entry) => entry.widget.id === id)?.widget;
+    if (widget === undefined) {
+      return;
+    }
+    const detail = pointClickDetail(event);
+    if (detail === null) {
+      return;
+    }
+    const label =
+      detail.label.trim() !== "" ? detail.label.trim() : detail.category.trim();
+    if (label === "") {
+      return;
+    }
+    questionInput.value = `Break down ${widget.title} for ${label}`;
+    void begin(generate);
+  }
+
+  // One delegated listener covers every chart: point-click bubbles from the
+  // widget element the components dispatch it on, and the grid is rebuilt per
+  // answer, so the listener outlives the charts without ever duplicating.
+  results.addEventListener("point-click", (event) => {
+    drillInto(event);
+  });
 
   /** The responsive grid: kpi row first, then charts, then full-width tables. */
   function gridElement(cards: HTMLElement[]): HTMLElement {
@@ -786,6 +885,7 @@ export function startAsk(
       return;
     }
     const generation = dashboardGeneration;
+    generating = true;
     generateButton.setAttribute("disabled", "");
     showStatus("Building dashboard…");
     clearError();
@@ -839,6 +939,7 @@ export function startAsk(
       }
       clearDashboard();
     } finally {
+      generating = false;
       generateButton.removeAttribute("disabled");
       clearStatus();
     }
