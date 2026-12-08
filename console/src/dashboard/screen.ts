@@ -45,6 +45,13 @@
  * see styles.css), keeping each group's spec order; and a loaded table
  * writes the page's data-bound-total so ui-table can show its row range.
  *
+ * CV-004: the summary pass loads the library value formatter
+ * (loadValueFormatter in facts.ts — resolved from the module cache in the
+ * browser) before drawing any card, and hands each widget its own format:
+ * the fallback fact list and the list behind the Facts toggle then read
+ * "Total: $40,666,508.72", "Top share: 46.2%", "Change: +153%", with
+ * counts as plain integers (formatFact in facts.ts).
+ *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
  */
@@ -57,6 +64,7 @@ import type {
   DashboardWidget,
   SchemaGraph,
 } from "../api/types.js";
+import { loadValueFormatter } from "./facts.js";
 import {
   clearSummary,
   createWidgetCard,
@@ -449,10 +457,12 @@ export function startAsk(
   }
 
   /**
-   * One summary pass over the rendered dashboard: mark every card pending,
-   * ask the API once, then fill each card. A null answer means summaries are
-   * off server-side — the pending notes simply disappear. A failed call is a
-   * muted note per card; the widget queries and their charts are untouched.
+   * One summary pass over the rendered dashboard: load the fact formatter
+   * (CV-004), mark every card pending, ask the API once, then fill each
+   * card — with its own format, so fact lines read as money, percentages
+   * or plain counts. A null answer means summaries are off server-side —
+   * the pending notes simply disappear. A failed call is a muted note per
+   * card; the widget queries and their charts are untouched.
    */
   async function loadSummaries(
     spec: DashboardSpec,
@@ -461,6 +471,9 @@ export function startAsk(
     if (entries.length === 0) {
       return;
     }
+    // CV-004: fact lines format through the library's formatValue; in the
+    // browser this resolves from the module cache main.ts already filled.
+    await loadValueFormatter();
     for (const entry of entries) {
       showSummaryPending(entry.card);
     }
@@ -488,7 +501,7 @@ export function startAsk(
       if (summary === undefined) {
         clearSummary(entry.card);
       } else {
-        showSummary(entry.card, summary);
+        showSummary(entry.card, summary, entry.widget.format);
       }
     }
   }

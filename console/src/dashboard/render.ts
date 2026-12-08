@@ -26,18 +26,22 @@
  * dashboard summaries arrive: showSummaryPending marks it 'Writing
  * summaries…' while the call runs, showSummary writes the checked summary
  * text with its fact list (hidden behind a 'Facts' button placed in the
- * footer, or shown directly when the text was dropped) and showSummaryFailure
- * leaves a small muted note. All text reaches the DOM through textContent /
- * attribute values; nothing is ever innerHTML'd.
+ * footer, or shown directly when the text was dropped; CV-004: every fact
+ * is one readable line, formatted by facts.ts's formatFact in the widget's
+ * own format) and showSummaryFailure leaves a small muted note. All text
+ * reaches the DOM through textContent / attribute values; nothing is ever
+ * innerHTML'd.
  */
 
 import type {
   ColumnCategory,
   DashboardWidget,
+  DashboardWidgetFormat,
   SchemaGraph,
   WidgetFact,
   WidgetSummary,
 } from "../api/types.js";
+import { formatFact } from "./facts.js";
 import { widgetUrl } from "./spec.js";
 
 /** Applies the spec's format when the widget names one. */
@@ -190,71 +194,20 @@ function tableElement(widget: DashboardWidget, graph: SchemaGraph | null): HTMLE
   return table;
 }
 
-/** Grouping thousands separators, no decimals for whole numbers. */
-const FACT_NUMBER_FORMAT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
-
-/** Grouping with two decimals kept for fractional values: 2104331.2 -> '2,104,331.20'. */
-const FACT_DECIMAL_FORMAT = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-/** One fact value: fractional values keep two decimals, whole numbers none. */
-function factValue(value: number): string {
-  return Number.isInteger(value)
-    ? FACT_NUMBER_FORMAT.format(value)
-    : FACT_DECIMAL_FORMAT.format(value);
-}
-
 /**
- * The reader-facing name of a fact: WidgetFacts names facts after their
- * measure, so an exact known name or a known trailing segment labels it;
- * anything else keeps its underscores-for-spaces text.
+ * The checked facts as a short plain-text list, each line formatted for a
+ * reader by formatFact (facts.ts) with the widget's own format.
  */
-const FACT_LABELS: Record<string, string> = {
-  value: "Value",
-  row_count: "Rows",
-  total: "Total",
-  highest: "Highest",
-  lowest: "Lowest",
-  points: "Points",
-  first: "First",
-  last: "Last",
-  top_share_pct: "Top share",
-  change_pct: "Change",
-  biggest_increase: "Biggest increase",
-  biggest_decrease: "Biggest decrease",
-};
-
-function factLabel(name: string): string {
-  const exact = FACT_LABELS[name];
-  if (exact !== undefined) {
-    return exact;
-  }
-  for (const suffix of Object.keys(FACT_LABELS)) {
-    if (name.endsWith(`_${suffix}`)) {
-      return FACT_LABELS[suffix];
-    }
-  }
-  return name.replace(/_/g, " ");
-}
-
-/** One fact line: "Highest: Mar 2026 — 2,104,331.20", label omitted when none. */
-function factLine(fact: WidgetFact): string {
-  const value = factValue(fact.value);
-  return fact.label === null
-    ? `${factLabel(fact.name)}: ${value}`
-    : `${factLabel(fact.name)}: ${fact.label} — ${value}`;
-}
-
-/** The checked facts as a short plain-text list. */
-function factList(facts: WidgetFact[]): HTMLElement {
+function factList(
+  facts: WidgetFact[],
+  widgetFormat: DashboardWidgetFormat | null,
+): HTMLElement {
   const list = document.createElement("ul");
   list.className = "widget-facts";
   list.setAttribute("data-facts", "");
   for (const fact of facts) {
     const item = document.createElement("li");
-    item.textContent = factLine(fact);
+    item.textContent = formatFact(fact, widgetFormat);
     list.appendChild(item);
   }
   return list;
@@ -339,10 +292,15 @@ export function clearSummary(card: HTMLElement): void {
  * Shows one widget's summary under its widget: the text as a paragraph and a
  * hidden fact list behind a 'Facts' button that joins the footer row next to
  * 'Show query'; when the text was dropped (null) but facts exist, the list
- * shows directly without the button. A summary with neither text nor facts
- * leaves the area empty and hidden.
+ * shows directly without the button. Both lists format their numbers by the
+ * widget's format (facts.ts's formatFact). A summary with neither text nor
+ * facts leaves the area empty and hidden.
  */
-export function showSummary(card: HTMLElement, summary: WidgetSummary): void {
+export function showSummary(
+  card: HTMLElement,
+  summary: WidgetSummary,
+  widgetFormat: DashboardWidgetFormat | null = null,
+): void {
   const area = summaryArea(card);
   if (area === null) {
     return;
@@ -362,7 +320,7 @@ export function showSummary(card: HTMLElement, summary: WidgetSummary): void {
     children.push(paragraph);
   }
   if (summary.facts.length > 0) {
-    const list = factList(summary.facts);
+    const list = factList(summary.facts, widgetFormat);
     if (text !== null) {
       list.hidden = true;
       const button = factsButton(list);

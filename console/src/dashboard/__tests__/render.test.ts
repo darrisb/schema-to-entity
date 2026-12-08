@@ -6,6 +6,7 @@ import type {
   DashboardWidget,
   SchemaGraph,
 } from "../../api/types.js";
+import { loadValueFormatter } from "../facts.js";
 import { createWidget, createWidgetCard, showSummary } from "../render.js";
 
 installDom();
@@ -15,6 +16,10 @@ installDom();
 const { ComponentRegistry } = await import("@visual-ui/core");
 const { registerNativeComponents } = await import("@visual-ui/components");
 registerNativeComponents(new ComponentRegistry());
+
+// CV-004: fact lines format through the library's formatValue; load it
+// exactly as the screen does before it draws summaries.
+await loadValueFormatter();
 
 /** Every field a delivered spec widget carries, overridable per test. */
 type WidgetPatch = {
@@ -367,6 +372,42 @@ test("Show query and Facts share one footer row", () => {
   assert.equal(list.hidden, true, "the facts list still hides behind the button");
   footer.querySelector<HTMLElement>("ui-button[data-action='show-facts']")?.click();
   assert.equal(list.hidden, false, "and the footer button toggles it");
+});
+
+test("the facts list formats each number by the widget's format", () => {
+  const card = createWidgetCard(
+    makeWidget({
+      type: "bar-chart",
+      title: "Revenue by month",
+      y: ["sum_amount"],
+      format: "currency",
+    }),
+  );
+  showSummary(
+    card,
+    {
+      text: "Revenue peaked in November.",
+      facts: [
+        { name: "sum_amount_highest", label: "Nov 2026", value: 2708725.63 },
+        { name: "sum_amount_total", label: null, value: 40666508.72 },
+        { name: "sum_amount_top_share_pct", label: null, value: 46.2 },
+        { name: "sum_amount_points", label: null, value: 24 },
+      ],
+    },
+    "currency",
+  );
+  const list = card.querySelector<HTMLElement>(".widget-facts");
+  assert.ok(list, "the facts ride under the summary text");
+  assert.deepEqual(
+    [...list.querySelectorAll("li")].map((item) => item.textContent),
+    [
+      "Highest: Nov 2026 — $2,708,725.63",
+      "Total: $40,666,508.72",
+      "Top share: 46.2%",
+      "Points: 24",
+    ],
+    "money carries $, percentages carry %, counts stay plain",
+  );
 });
 
 test("a re-rendered summary replaces rather than stacks footer buttons", () => {
