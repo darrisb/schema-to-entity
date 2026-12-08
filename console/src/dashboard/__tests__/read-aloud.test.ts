@@ -80,15 +80,19 @@ test("buildSpeech with neither title nor summaries is empty", () => {
 
 /**
  * A SpeechSynthesis stand-in: speak() reports the utterance and keeps the
- * line busy, cancel() frees it — exactly the state the button reads.
+ * line busy, cancel() frees it — exactly the state the button reads. The
+ * spoken utterances are recorded so tests can finish or fail them the way
+ * the browser would when a reading ends on its own.
  */
 function fakeSynthesis(): {
   synthesis: SpeechSynthesisLike;
   spoken: string[];
+  utterances: SpeechUtterance[];
   readonly cancelCount: number;
   readonly speakCount: number;
 } {
   const spoken: string[] = [];
+  const utterances: SpeechUtterance[] = [];
   const counts = { cancelCount: 0, speakCount: 0 };
   let reading = false;
   const synthesis: SpeechSynthesisLike = {
@@ -100,6 +104,7 @@ function fakeSynthesis(): {
     },
     speak: (utterance: SpeechUtterance): void => {
       spoken.push(utterance.text);
+      utterances.push(utterance);
       counts.speakCount += 1;
       reading = true;
     },
@@ -111,6 +116,7 @@ function fakeSynthesis(): {
   return {
     synthesis,
     spoken,
+    utterances,
     get cancelCount(): number {
       return counts.cancelCount;
     },
@@ -189,6 +195,60 @@ test("stop() cancels a running reading for the screen", () => {
 
   built.stop();
   assert.equal(fake.cancelCount, 1, "stopping an idle reading cancels nothing");
+});
+
+/** Runs an utterance's end handler, the way the browser does when it finishes. */
+function fireEnd(utterance: SpeechUtterance | undefined): void {
+  const onend = utterance?.onend;
+  assert.ok(onend, "the module attaches an end handler to the utterance");
+  onend();
+}
+
+test("a reading that finishes on its own returns the label to 'Read aloud'", () => {
+  const fake = fakeSynthesis();
+  const built = mountButton(() => "Revenue overview.", fake.synthesis);
+  assert.ok(built);
+
+  built.button.click();
+  assert.equal(built.button.getAttribute("label"), "Stop");
+  fireEnd(fake.utterances[0]);
+  assert.equal(
+    built.button.getAttribute("label"),
+    "Read aloud",
+    "nothing is being read, so the button is idle again",
+  );
+});
+
+test("an utterance that errors also returns the label to 'Read aloud'", () => {
+  const fake = fakeSynthesis();
+  const built = mountButton(() => "Revenue overview.", fake.synthesis);
+  assert.ok(built);
+
+  built.button.click();
+  const onerror = fake.utterances[0]?.onerror;
+  assert.ok(onerror, "the module attaches an error handler to the utterance");
+  onerror();
+  assert.equal(built.button.getAttribute("label"), "Read aloud");
+});
+
+test("a late end from a cancelled reading does not idle a newer reading", () => {
+  const fake = fakeSynthesis();
+  const built = mountButton(() => "Revenue overview.", fake.synthesis);
+  assert.ok(built);
+
+  built.button.click();
+  built.button.click(); // stop the first reading
+  built.button.click(); // start a second one
+  assert.equal(fake.speakCount, 2);
+
+  fireEnd(fake.utterances[0]);
+  assert.equal(
+    built.button.getAttribute("label"),
+    "Stop",
+    "the cancelled first reading's queued event changes nothing",
+  );
+  fireEnd(fake.utterances[1]);
+  assert.equal(built.button.getAttribute("label"), "Read aloud");
 });
 
 /**

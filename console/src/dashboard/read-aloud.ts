@@ -13,16 +13,25 @@
  * (the screen defaults to window.speechSynthesis, tests hand in a fake):
  * while the synthesis is speaking the button reads 'Stop' and pressing it
  * cancels; otherwise the next press speaks the current text, so the button
- * follows the summaries as they arrive. The button starts hidden — the screen
- * shows it once a summary exists — and null comes back when the runtime has
- * no speech synthesis at all (happy-dom included), so the screen can skip it.
+ * follows the summaries as they arrive. When a reading finishes on its own —
+ * or the utterance errors — the utterance's end handler brings the label back
+ * to 'Read aloud', so the button is never stuck offering to stop a silence.
+ * The button starts hidden — the screen shows it once a summary exists — and
+ * null comes back when the runtime has no speech synthesis at all (happy-dom
+ * included), so the screen can skip it.
  */
 
 import type { DashboardSpec } from "../api/types.js";
 
-/** The one utterance property this module touches. */
+/**
+ * The utterance properties this module touches: the text to speak, and the
+ * completion hooks a real SpeechSynthesisUtterance also carries, which the
+ * button uses to restore its idle label when the reading ends or fails.
+ */
 export interface SpeechUtterance {
   text: string;
+  onend?: (() => void) | null;
+  onerror?: (() => void) | null;
 }
 
 /**
@@ -111,8 +120,10 @@ export interface ReadAloudButton {
  * button is built, so the screen can pass null and tests can pass a fake):
  * hidden until the screen has a summary to read, it speaks the current
  * getText() on a press and reads 'Stop' while the synthesis is busy —
- * pressing it then cancels. A press with nothing to say does nothing. Returns
- * null when no synthesis is available, so the screen can skip the button.
+ * pressing it then cancels. A press with nothing to say does nothing. When a
+ * reading finishes or its utterance errors, the label goes back to idle.
+ * Returns null when no synthesis is available, so the screen can skip the
+ * button.
  */
 export function createReadAloudButton(
   getText: () => string,
@@ -129,8 +140,25 @@ export function createReadAloudButton(
   button.setAttribute("data-action", "read-aloud");
   button.hidden = true;
 
+  // The utterance being read aloud: its end/error handler only owns the
+  // button while it is the active one, so a late event from a cancelled
+  // reading cannot reset the label in the middle of a newer one.
+  let active: SpeechUtterance | null = null;
+
+  /** The end/error handler for the utterance handed to the synthesis. */
+  function whenFinished(utterance: SpeechUtterance): () => void {
+    return () => {
+      if (active !== utterance) {
+        return;
+      }
+      active = null;
+      button.setAttribute("label", READ_LABEL);
+    };
+  }
+
   button.addEventListener("click", () => {
     if (isReading(engine)) {
+      active = null;
       engine.cancel();
       button.setAttribute("label", READ_LABEL);
       return;
@@ -139,11 +167,16 @@ export function createReadAloudButton(
     if (text === "") {
       return;
     }
-    engine.speak(utteranceFor(text));
+    const utterance = utteranceFor(text);
+    utterance.onend = whenFinished(utterance);
+    utterance.onerror = whenFinished(utterance);
+    active = utterance;
+    engine.speak(utterance);
     button.setAttribute("label", STOP_LABEL);
   });
 
   function stop(): void {
+    active = null;
     if (isReading(engine)) {
       engine.cancel();
     }

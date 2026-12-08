@@ -1846,6 +1846,44 @@ test("CV-008: a new dashboard cancels the reading in progress", async () => {
   assert.equal(fresh, null, "the cleared screen has nothing to read");
 });
 
+test("CV-008: a new question stops the reading before its answer arrives", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: defaultResponses(),
+    summaries: READABLE_SUMMARIES,
+  });
+  const speech = fakeSynthesis();
+  const { container, done } = mount(fake.client, undefined, speech.synthesis);
+  await ask(container, done, "revenue by month");
+
+  const button = readAloudButton(container);
+  assert.ok(button);
+  button.click();
+  assert.equal(speech.spoken.length, 1, "the old dashboard is being read aloud");
+
+  // Hold the new answer back: the cancel must not wait for the request or
+  // the follow-up graph fetch — a slow generation must not keep speaking.
+  let release: () => void = () => {};
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const answer = fake.client.generateDashboard;
+  fake.client.generateDashboard = async (question, previous) => {
+    await blocked;
+    return answer.call(fake.client, question, previous);
+  };
+
+  questionInput(container).value = "top customers";
+  generateButton(container).click();
+  assert.equal(
+    speech.cancelCount,
+    1,
+    "the reading stops as soon as the new question is asked",
+  );
+
+  release();
+  await done();
+});
+
 test("CV-008: with the window offering speechSynthesis, startAsk wires it up by itself", async () => {
   // The real browser path: startAsk is called without an injected synthesis
   // and reads window.speechSynthesis, exactly as main.ts does.

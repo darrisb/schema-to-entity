@@ -775,6 +775,10 @@ export function startAsk(
   async function generate(): Promise<void> {
     // A countdown that is still running belongs to this question now.
     stopVoiceCountdown();
+    // CV-008: asking a new question stops the old dashboard being read aloud
+    // right away — waiting for the render would let a slow or failed
+    // generation keep speaking the previous dashboard.
+    cancelReading();
     const question = questionInput.value.trim();
     if (question === "") {
       showError("Type a question first.");
