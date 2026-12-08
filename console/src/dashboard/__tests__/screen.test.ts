@@ -13,6 +13,7 @@ import type {
   SchemaGraph,
 } from "../../api/types.js";
 import { widgetUrl } from "../spec.js";
+import type { SpeechSynthesisLike } from "../read-aloud.js";
 import { startAsk, type AskTimers } from "../screen.js";
 
 installDom();
@@ -275,10 +276,11 @@ interface ValueElement extends HTMLElement {
 function mount(
   client: ApiClient,
   timers?: AskTimers,
+  synthesis?: SpeechSynthesisLike | null,
 ): { container: HTMLElement; done: () => Promise<void> } {
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const done = startAsk(container, client, timers);
+  const done = startAsk(container, client, timers, synthesis);
   return { container, done };
 }
 
@@ -1689,5 +1691,181 @@ test("the Cancel button stops the countdown and leaves the transcript for editin
     );
   } finally {
     speech.restore();
+  }
+});
+
+/**
+ * CV-008 test support: a SpeechSynthesis stand-in (happy-dom has none) that
+ * records what was spoken and keeps the line busy until it is cancelled.
+ */
+function fakeSynthesis(): {
+  synthesis: SpeechSynthesisLike;
+  spoken: string[];
+  readonly cancelCount: number;
+} {
+  const spoken: string[] = [];
+  const counts = { cancelCount: 0 };
+  let reading = false;
+  const synthesis: SpeechSynthesisLike = {
+    get speaking(): boolean {
+      return reading;
+    },
+    get pending(): boolean {
+      return false;
+    },
+    speak: (utterance): void => {
+      spoken.push(utterance.text);
+      reading = true;
+    },
+    cancel: (): void => {
+      counts.cancelCount += 1;
+      reading = false;
+    },
+  };
+  return {
+    synthesis,
+    spoken,
+    get cancelCount(): number {
+      return counts.cancelCount;
+    },
+  };
+}
+
+/** Summaries for SPEC: w1 and w2 speak, w3 was dropped, w4 says nothing. */
+const READABLE_SUMMARIES: DashboardSummaries = {
+  summaries: {
+    w1: { text: "Invoice count is 7.", facts: [] },
+    w2: { text: "Revenue peaks at 12.50 dollars.", facts: [] },
+    w3: { text: null, facts: [] },
+    w4: { text: "   ", facts: [] },
+  },
+};
+
+/** The read-aloud button of a screen, if it is on screen at all. */
+function readAloudButton(container: HTMLElement): HTMLElement | null {
+  return container.querySelector<HTMLElement>(
+    "ui-button[data-action='read-aloud']",
+  );
+}
+
+test("CV-008: the Read aloud button speaks the title and the shown summaries", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: defaultResponses(),
+    summaries: READABLE_SUMMARIES,
+  });
+  const speech = fakeSynthesis();
+  const { container, done } = mount(fake.client, undefined, speech.synthesis);
+
+  await ask(container, done, "revenue by month");
+
+  const button = readAloudButton(container);
+  assert.ok(button, "a runtime with synthesis gets the button");
+  assert.equal(button.hidden, false, "summaries are on screen, so it reads");
+  assert.ok(
+    button.parentElement?.querySelector(".dashboard-title"),
+    "it sits in the title row, next to the dashboard title",
+  );
+
+  button.click();
+  assert.deepEqual(
+    speech.spoken,
+    [
+      "Revenue overview. Invoice count is 7. Revenue peaks at 12.50 dollars.",
+    ],
+    "the dropped w3 and blank w4 summaries are not read",
+  );
+  assert.equal(button.getAttribute("label"), "Stop", "while speaking it offers to stop");
+});
+
+test("CV-008: without a speech synthesis there is no Read aloud button", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: defaultResponses(),
+    summaries: READABLE_SUMMARIES,
+  });
+  const { container, done } = mount(fake.client, undefined, null);
+
+  await ask(container, done, "revenue by month");
+
+  assert.equal(readAloudButton(container), null);
+});
+
+test("CV-008: the button stays hidden until a summary is on screen", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const speech = fakeSynthesis();
+  const { container, done } = mount(fake.client, undefined, speech.synthesis);
+
+  await ask(container, done, "revenue by month");
+
+  const button = readAloudButton(container);
+  assert.ok(button, "synthesis is available, so the button exists");
+  assert.equal(
+    button.hidden,
+    true,
+    "but summaries are off, so there is nothing to read",
+  );
+});
+
+test("CV-008: pressing Stop cancels the reading", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: defaultResponses(),
+    summaries: READABLE_SUMMARIES,
+  });
+  const speech = fakeSynthesis();
+  const { container, done } = mount(fake.client, undefined, speech.synthesis);
+  await ask(container, done, "revenue by month");
+
+  const button = readAloudButton(container);
+  assert.ok(button);
+  button.click();
+  assert.equal(speech.spoken.length, 1);
+
+  button.click();
+  assert.equal(speech.cancelCount, 1, "the second press stops the speech");
+  assert.equal(speech.spoken.length, 1, "and does not start a new reading");
+  assert.equal(button.getAttribute("label"), "Read aloud");
+});
+
+test("CV-008: a new dashboard cancels the reading in progress", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: defaultResponses(),
+    summaries: READABLE_SUMMARIES,
+  });
+  const speech = fakeSynthesis();
+  const { container, done } = mount(fake.client, undefined, speech.synthesis);
+  await ask(container, done, "revenue by month");
+
+  const button = readAloudButton(container);
+  assert.ok(button);
+  button.click();
+
+  newDashboardButton(container).click();
+  await done();
+  assert.equal(speech.cancelCount, 1, "clearing the dashboard stops the speech");
+
+  const fresh = readAloudButton(container);
+  assert.equal(fresh, null, "the cleared screen has nothing to read");
+});
+
+test("CV-008: with the window offering speechSynthesis, startAsk wires it up by itself", async () => {
+  // The real browser path: startAsk is called without an injected synthesis
+  // and reads window.speechSynthesis, exactly as main.ts does.
+  const scope = window as unknown as { speechSynthesis?: SpeechSynthesisLike };
+  const speech = fakeSynthesis();
+  scope.speechSynthesis = speech.synthesis;
+  try {
+    const fake = fakeClient(SPEC, {
+      responses: defaultResponses(),
+      summaries: READABLE_SUMMARIES,
+    });
+    const { container, done } = mount(fake.client);
+    await ask(container, done, "revenue by month");
+
+    const button = readAloudButton(container);
+    assert.ok(button, "the browser's synthesis means the button is on screen");
+    assert.equal(button.hidden, false);
+    button.click();
+    assert.equal(speech.spoken.length, 1, "the dashboard is read aloud");
+  } finally {
+    delete scope.speechSynthesis;
   }
 });

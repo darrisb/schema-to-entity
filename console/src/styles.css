@@ -197,8 +197,17 @@ main {
   margin-top: 1.25rem;
 }
 
-.dashboard-title {
+/* CV-008: the title shares its row with the 'Read aloud' button beside it. */
+.dashboard-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
   margin: 0 0 0.75rem;
+}
+
+.dashboard-title {
+  margin: 0;
   font-size: 1.1rem;
   font-weight: 600;
 }

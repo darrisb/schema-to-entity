@@ -72,6 +72,15 @@
  * runs on injected timers (AskTimers, defaulting to setTimeout/clearTimeout)
  * so tests can drive its seconds.
  *
+ * CV-008: a ghost 'Read aloud' button sits next to the dashboard title and
+ * speaks the dashboard through the browser's speech synthesis — read-aloud.ts
+ * builds the text (the title, then the summaries currently on screen in widget
+ * order, numbers as written). The button only exists when the runtime has
+ * speechSynthesis (injected via startAsk for tests, defaulting to the
+ * window's) and stays hidden until the summary pass shows its first summary;
+ * while a reading runs it reads 'Stop' and pressing it cancels. Starting a
+ * new dashboard — generating or clearing — cancels whatever was being read.
+ *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
  */
@@ -86,6 +95,12 @@ import type {
   SchemaGraph,
 } from "../api/types.js";
 import { loadValueFormatter } from "./facts.js";
+import {
+  buildSpeech,
+  createReadAloudButton,
+  speechSynthesis,
+  type SpeechSynthesisLike,
+} from "./read-aloud.js";
 import {
   clearSummary,
   createWidgetCard,
@@ -229,13 +244,16 @@ function createInterpretationPanel(
 
 /**
  * Builds the Ask screen inside container, generating through client.
- * Returns a function resolving once all screen work started so far
+ * CV-008: synthesis is the speech engine the read-aloud button speaks with,
+ * defaulting to the window's (null when this runtime has none); tests inject
+ * a fake. Returns a function resolving once all screen work started so far
  * (generates and widget loads) has finished.
  */
 export function startAsk(
   container: HTMLElement,
   client: ApiClient,
   timers: AskTimers = defaultTimers,
+  synthesis: SpeechSynthesisLike | null = speechSynthesis(),
 ): () => Promise<void> {
   const header = document.createElement("ui-card");
   header.setAttribute("title", "Ask");
@@ -487,10 +505,28 @@ export function startAsk(
   }
 
   /**
+   * CV-008: stops a reading of the dashboard currently on screen; null when
+   * no button is on screen or nothing was pressed. Raising it to a new
+   * dashboard's button replaces it, clearing calls it.
+   */
+  let stopReading: (() => void) | null = null;
+
+  /** Cancels the reading of the dashboard being replaced or cleared. */
+  function cancelReading(): void {
+    if (stopReading === null) {
+      return;
+    }
+    const stop = stopReading;
+    stopReading = null;
+    stop();
+  }
+
+  /**
    * Clears the results area down to an empty grid and forgets the spec, raising
    * the generation so an answer still in flight belongs to no dashboard.
    */
   function clearDashboard(): void {
+    cancelReading();
     dashboardGeneration += 1;
     dashboard = [];
     currentSpec = null;
@@ -625,9 +661,29 @@ export function startAsk(
       // belongs to a cleared dashboard, so leave the fresh results alone.
       return;
     }
+    // CV-008: a new dashboard on screen ends the reading of the old one.
+    cancelReading();
+
     const title = document.createElement("h2");
     title.className = "dashboard-title";
     title.textContent = spec.title;
+
+    // CV-008: the read-aloud button speaks this spec's title plus the
+    // summaries as they are shown; the screen hides it until the first one
+    // is on screen, and there is no button at all without a synthesis.
+    const spokenSummaries: Record<string, string> = {};
+    const readAloud = createReadAloudButton(
+      () => buildSpeech(spec, spokenSummaries),
+      synthesis,
+    );
+    stopReading = readAloud === null ? null : readAloud.stop;
+
+    const titleRow = document.createElement("div");
+    titleRow.className = "dashboard-title-row";
+    titleRow.appendChild(title);
+    if (readAloud !== null) {
+      titleRow.appendChild(readAloud.button);
+    }
 
     // CV-006: the interpretation is rebuilt with every rendered spec, so a
     // follow-up answer replaces the panel; none means a hidden, empty one.
@@ -639,14 +695,19 @@ export function startAsk(
     }));
     const entries = dashboard;
     results.replaceChildren(
-      title,
+      titleRow,
       interpreted,
       gridElement(entries.map((entry) => entry.card)),
     );
     await Promise.all(
       entries.map((entry) => loadWidget(entry.widget, entry.card)),
     );
-    await loadSummaries(spec, entries);
+    await loadSummaries(spec, entries, (widgetId, text) => {
+      spokenSummaries[widgetId] = text;
+      if (readAloud !== null) {
+        readAloud.button.hidden = false;
+      }
+    });
   }
 
   /**
@@ -655,11 +716,14 @@ export function startAsk(
    * card — with its own format, so fact lines read as money, percentages
    * or plain counts. A null answer means summaries are off server-side —
    * the pending notes simply disappear. A failed call is a muted note per
-   * card; the widget queries and their charts are untouched.
+   * card; the widget queries and their charts are untouched. CV-008: every
+   * summary text that ends up on screen also goes to onSummaryShown, which
+   * feeds the read-aloud text.
    */
   async function loadSummaries(
     spec: DashboardSpec,
     entries: { widget: DashboardWidget; card: HTMLElement }[],
+    onSummaryShown?: (widgetId: string, text: string) => void,
   ): Promise<void> {
     if (entries.length === 0) {
       return;
@@ -695,6 +759,14 @@ export function startAsk(
         clearSummary(entry.card);
       } else {
         showSummary(entry.card, summary, entry.widget.format);
+        const text = summary.text;
+        if (
+          onSummaryShown !== undefined &&
+          text !== null &&
+          text.trim() !== ""
+        ) {
+          onSummaryShown(entry.widget.id, text);
+        }
       }
     }
   }
