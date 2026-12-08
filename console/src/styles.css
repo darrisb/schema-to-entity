@@ -1,9 +1,12 @@
+/* CV-001: the shell is styled with the neutral theme tokens installed by
+   installNeutralTheme() (light and dark via data-theme on <html>); the
+   literals are fallbacks for contexts that load this CSS without the theme. */
 :root {
-  --console-background: #f6f7f9;
-  --console-foreground: #1f2937;
-  --console-text-muted: #6b7280;
-  --console-accent: #2563eb;
-  --console-border: #d6dae1;
+  --console-background: var(--ui-color-background, #ffffff);
+  --console-foreground: var(--ui-color-foreground, #09090b);
+  --console-text-muted: var(--ui-color-muted-foreground, #71717a);
+  --console-muted: var(--ui-color-muted, #f4f4f5);
+  --console-border: var(--ui-color-border, #e4e4e7);
 }
 
 * {
@@ -14,7 +17,7 @@ body {
   margin: 0;
   background: var(--console-background);
   color: var(--console-foreground);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--ui-font-family, Inter, system-ui, sans-serif);
   line-height: 1.5;
 }
 
@@ -25,7 +28,7 @@ body {
   justify-content: space-between;
   gap: 0.5rem 1.5rem;
   padding: 1rem 1.5rem;
-  background: #ffffff;
+  background: var(--console-background);
   border-bottom: 1px solid var(--console-border);
 }
 
@@ -33,6 +36,12 @@ body {
   margin: 0;
   font-size: 1.25rem;
   font-weight: 600;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .nav-list {
@@ -48,22 +57,23 @@ body {
   display: inline-block;
   padding: 0.35rem 0.75rem;
   border-radius: 0.375rem;
-  color: var(--console-foreground);
+  color: var(--console-text-muted);
   font-size: 0.9rem;
   text-decoration: none;
 }
 
 .nav-list a:hover {
-  background: #eef1f5;
+  color: var(--console-foreground);
+  background: var(--console-muted);
 }
 
 .nav-list a[aria-current="page"] {
-  background: var(--console-accent);
-  color: #ffffff;
+  background: var(--console-muted);
+  color: var(--console-foreground);
 }
 
 main {
-  max-width: 960px;
+  max-width: 1200px;
   margin: 1.5rem auto;
   padding: 0 1.5rem;
 }
@@ -72,10 +82,10 @@ main {
 .screen-error {
   margin: 0.75rem 0;
   padding: 0.6rem 0.9rem;
-  border: 1px solid #fca5a5;
+  border: 1px solid var(--ui-color-danger-muted, #fca5a5);
   border-radius: 0.375rem;
-  background: #fef2f2;
-  color: #b91c1c;
+  background: var(--ui-color-danger-muted, #fef2f2);
+  color: var(--ui-color-danger, #b91c1c);
 }
 
 .relationships-section {
@@ -237,7 +247,7 @@ main {
   margin-top: 0.6rem;
   padding: 0.4rem 0.6rem;
   border-radius: 0.375rem;
-  background: #eef1f5;
+  background: var(--console-muted);
   color: var(--console-text-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.75rem;
@@ -301,16 +311,18 @@ main {
   color: var(--console-text-muted);
 }
 
+/* Severity keeps colour because it carries meaning; the hues come from the
+   neutral theme's tokens so they stay readable in dark mode. */
 [data-severity="BREAKING"] {
-  color: #b91c1c;
+  color: var(--ui-color-danger, #b91c1c);
 }
 
 [data-severity="REVIEW"] {
-  color: #b45309;
+  color: var(--ui-color-warning, #b45309);
 }
 
 [data-severity="ADDITIVE"] {
-  color: #15803d;
+  color: var(--ui-color-success, #15803d);
 }
 
 .drift-actions {

@@ -194,4 +194,8 @@ including the Docker build. To upgrade (also documented in
 4. Run `npm install` in `console/` (refreshes `package-lock.json`), then
    `npm test` and `npm run build` here to verify.
 
-The currently vendored version is **0.3.0**.
+The currently vendored version is **0.4.0**, whose neutral theme
+(`installNeutralTheme()`) is applied by `src/main.ts`; the light/dark switch
+lives in `src/theme-toggle.ts` — a ghost `ui-button` in the header that flips
+`data-theme` on `<html>` and remembers the choice in `localStorage` (falling
+back to the system preference).
