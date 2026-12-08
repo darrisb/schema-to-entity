@@ -38,6 +38,13 @@
  * click away behind a 'Show details' button. Other errors keep the old
  * single-message banner. Every detail line is set with textContent.
  *
+ * CV-003: before laying out a spec the screen fetches the schema graph once
+ * for the whole dashboard (a failure only means untyped table columns), so
+ * table widgets get typed columns without a fetch each; the grid places the
+ * kpi row first, then the charts (two columns, tables span the full width —
+ * see styles.css), keeping each group's spec order; and a loaded table
+ * writes the page's data-bound-total so ui-table can show its row range.
+ *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
  */
@@ -48,6 +55,7 @@ import type {
   DashboardSpec,
   DashboardSummaries,
   DashboardWidget,
+  SchemaGraph,
 } from "../api/types.js";
 import {
   clearSummary,
@@ -58,6 +66,7 @@ import {
 } from "./render.js";
 import {
   widgetRows,
+  widgetTotal,
   widgetUrl,
   type WidgetQueryResponse,
 } from "./spec.js";
@@ -338,25 +347,41 @@ export function startAsk(
     renderQuickPicks();
   }
 
-  /** The responsive grid: kpis in a row first, then charts and tables. */
+  /** The responsive grid: kpi row first, then charts, then full-width tables. */
   function gridElement(cards: HTMLElement[]): HTMLElement {
     const grid = document.createElement("div");
     grid.className = "dashboard-grid";
     const kpiRow = document.createElement("div");
     kpiRow.className = "dashboard-row";
-    const rest: HTMLElement[] = [];
+    const charts: HTMLElement[] = [];
+    const tables: HTMLElement[] = [];
     for (const card of cards) {
-      if (card.querySelector("ui-kpi") !== null) {
+      const type = card.getAttribute("data-widget-type");
+      if (type === "kpi") {
         kpiRow.appendChild(card);
+      } else if (type === "table") {
+        tables.push(card);
       } else {
-        rest.push(card);
+        charts.push(card);
       }
     }
     if (kpiRow.childNodes.length > 0) {
       grid.appendChild(kpiRow);
     }
-    grid.append(...rest);
+    grid.append(...charts, ...tables);
     return grid;
+  }
+
+  /**
+   * The schema graph for table column typing, fetched once per dashboard. A
+   * failure is not worth a banner: the widgets simply render untyped.
+   */
+  async function dashboardGraph(): Promise<SchemaGraph | null> {
+    try {
+      return await client.getGraph(true);
+    } catch {
+      return null;
+    }
   }
 
   /** One widget's own query, through the normal read-only data API. */
@@ -376,6 +401,11 @@ export function startAsk(
       );
       const rows = widgetRows(widget, response);
       element.setAttribute("data-bound-rows", JSON.stringify(rows));
+      const total = widgetTotal(widget, response);
+      if (total !== null) {
+        // The real page total, so ui-table can show "Showing 1–25 of 8,860".
+        element.setAttribute("data-bound-total", String(total));
+      }
       element.setAttribute(
         "data-ds-status",
         rows.length === 0 ? "empty" : "ready",
@@ -387,15 +417,19 @@ export function startAsk(
     }
   }
 
-  /** Renders the spec's title and grid, then loads every widget in parallel. */
+  /**
+   * Renders the spec's title and grid (after one graph fetch for column
+   * types), then loads every widget in parallel.
+   */
   async function renderDashboard(spec: DashboardSpec): Promise<void> {
+    const graph = await dashboardGraph();
     const title = document.createElement("h2");
     title.className = "dashboard-title";
     title.textContent = spec.title;
 
     dashboard = spec.widgets.map((widget) => ({
       widget,
-      card: createWidgetCard(widget),
+      card: createWidgetCard(widget, graph),
     }));
     const entries = dashboard;
     results.replaceChildren(title, gridElement(entries.map((entry) => entry.card)));

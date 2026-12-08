@@ -33,7 +33,7 @@ It only calls Schema to Entity's own `/api/...` endpoints with relative URLs
 
 | Route | What it does |
 | --- | --- |
-| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. Each card shows the widget's spec description under its title, a **Show query** toggle and, after the `POST /api/dashboards/summary` pass, a checked summary sentence with a **Facts** button toggling the numbers behind it — see the Ask section below. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. While a dashboard is on screen the button reads **Update dashboard** and each further question is sent with the current spec as `previous`, refining the dashboard in place; **New dashboard** clears it so the next question starts fresh. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition. |
+| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first, charts two columns wide, tables full width) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. Each card shows the widget's spec description under its title, a **Show query** toggle and, after the `POST /api/dashboards/summary` pass, a checked summary sentence with a **Facts** button toggling the numbers behind it — see the Ask section below. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. While a dashboard is on screen the button reads **Update dashboard** and each further question is sent with the current spec as `previous`, refining the dashboard in place; **New dashboard** clears it so the next question starts fresh. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition. |
 | `#/relationships` | Lists proposed relationships grouped by status (from `GET /api/graph`) with Confirm/Reject buttons. Decisions go through `PUT /api/graph/overlay/relationships` (Undo sends status `null`) and Remove through `DELETE /api/graph/overlay/relationships`, then the document reloads. A Refresh button re-fetches (also the escape hatch for a hung request). |
 | `#/links` | Form to assert a manual link between two columns (entity and column pickers are `ui-dropdown`s refilled per selection), plus the list of existing manual links with Remove buttons. Validation is local first, so an invalid pair sends no request. |
 | `#/labels` | Picks an entity, then shows one card per entity/column with Label and Description inputs and Save/Clear pairs wired to `PUT`/`DELETE /api/graph/overlay/labels`. Save is disabled until a field differs from its stored value; a successful write reloads the document. |
@@ -62,10 +62,19 @@ rather than redrawn.
 
 ### Widget cards and data summaries
 
-Each widget card is a `ui-card` titled with the widget title; the spec's
-`description`, when present, shows under the title as muted text, and a
-**Show query** button under the widget toggles the read-only URL the tile
-actually fetches.
+Widgets render in one grid: the KPI tiles share a full-width row at the top,
+charts take the next rows two columns wide (one column below 900px) with a
+fixed 280px drawing height, and tables span the full width. The screen
+fetches the schema graph **once per dashboard** to type the table columns
+(NUMBER as numbers, DATE/TIMESTAMP as dates, and — when the widget formats
+currency — money-named NUMBER columns as currency); a graph failure just
+leaves the columns plain. Each widget card is a `ui-card` titled with the
+widget title; the spec's `description`, when present, shows under the title
+as muted text, and a footer row at the card's right edge holds the
+card's buttons: **Show query** toggles the read-only URL the tile actually
+fetches, and (once summaries arrive) **Facts** sits beside it. The bound
+page total of a table (`data-bound-total`) lets `ui-table` show its
+"Showing 1–25 of 8,860" line.
 
 Once every widget on the dashboard has its data, the screen calls
 `POST /api/dashboards/summary` **once for the whole dashboard**, with

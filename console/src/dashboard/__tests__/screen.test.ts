@@ -9,6 +9,7 @@ import type {
   DashboardSummaries,
   DashboardWidget,
   DataPage,
+  SchemaGraph,
 } from "../../api/types.js";
 import { widgetUrl } from "../spec.js";
 import { startAsk } from "../screen.js";
@@ -104,13 +105,76 @@ const PAGE: DataPage = {
 };
 
 /**
+ * The graph behind SPEC: billing:invoices has the typed columns CV-003's
+ * table widgets read, demo:users the ones the aggregates would use.
+ */
+const GRAPH: SchemaGraph = {
+  specVersion: "1",
+  generatedAt: "2026-12-01T00:00:00Z",
+  sources: [],
+  entities: [
+    {
+      id: "billing:invoices",
+      source: "billing",
+      name: "invoices",
+      kind: "table",
+      label: null,
+      description: null,
+      keyColumns: ["id"],
+      columns: [
+        {
+          id: "billing:invoices.id",
+          name: "id",
+          type: "bigint",
+          category: "NUMBER",
+          nullable: false,
+          label: null,
+          description: null,
+        },
+        {
+          id: "billing:invoices.status",
+          name: "status",
+          type: "text",
+          category: "TEXT",
+          nullable: false,
+          label: null,
+          description: null,
+        },
+        {
+          id: "billing:invoices.amount",
+          name: "amount",
+          type: "numeric",
+          category: "NUMBER",
+          nullable: false,
+          label: null,
+          description: null,
+        },
+        {
+          id: "billing:invoices.created_at",
+          name: "created_at",
+          type: "timestamp",
+          category: "TIMESTAMP",
+          nullable: false,
+          label: null,
+          description: null,
+        },
+      ],
+      baseTables: [],
+    },
+  ],
+  relationships: [],
+  orphans: [],
+};
+
+/**
  * A fake ApiClient: generateDashboard records the questions and the previous
  * spec of each call (null when none was sent) and either returns the spec (or
- * {spec: null, errors}) or throws generateError; getJson records the URLs and
- * answers through responses (default: an aggregate result for every URL).
- * summarizeDashboard records the specs and answers through summaries
- * (default: null, i.e. summaries are off). All other methods throw — this
- * screen must not touch them.
+ * {spec: null, errors}) or throws generateError; getGraph records the calls
+ * and answers with graph (default GRAPH; graphError makes every call throw).
+ * getJson records the URLs and answers through responses (default: an
+ * aggregate result for every URL). summarizeDashboard records the specs and
+ * answers through summaries (default: null, i.e. summaries are off). All
+ * other methods throw — this screen must not touch them.
  */
 function fakeClient(
   spec: DashboardSpec | null,
@@ -120,6 +184,8 @@ function fakeClient(
     responses?: (url: string) => Promise<unknown>;
     summaries?: DashboardSummaries | null;
     summaryError?: unknown;
+    graph?: SchemaGraph;
+    graphError?: unknown;
   } = {},
 ): {
   client: ApiClient;
@@ -127,16 +193,24 @@ function fakeClient(
   sentPrevious: (DashboardSpec | null)[];
   urls: string[];
   summarySpecs: DashboardSpec[];
+  graphCalls: number;
 } {
   const generated: string[] = [];
   const sentPrevious: (DashboardSpec | null)[] = [];
   const urls: string[] = [];
   const summarySpecs: DashboardSpec[] = [];
+  const state = { graphCalls: 0 };
   const fail = async (): Promise<never> => {
     throw new Error("method not expected by this screen");
   };
   const client: ApiClient = {
-    getGraph: fail,
+    getGraph: async (): Promise<SchemaGraph> => {
+      state.graphCalls += 1;
+      if (options.graphError !== undefined) {
+        throw options.graphError;
+      }
+      return options.graph ?? GRAPH;
+    },
     decideRelationship: fail,
     addManualRelationship: fail,
     removeRelationship: fail,
@@ -174,7 +248,16 @@ function fakeClient(
       return (await options.responses(url)) as T;
     },
   };
-  return { client, generated, sentPrevious, urls, summarySpecs };
+  return {
+    client,
+    generated,
+    sentPrevious,
+    urls,
+    summarySpecs,
+    get graphCalls(): number {
+      return state.graphCalls;
+    },
+  };
 }
 
 /** Answers an aggregate result for aggregate URLs and a data page for tables. */
@@ -253,6 +336,7 @@ test("Generate renders the spec title, a kpi-first grid and loads every widget U
   assert.ok(grid, "the widget grid is on screen");
   const kpiRow = grid.querySelector(".dashboard-row");
   assert.ok(kpiRow, "the kpis share one row first");
+  assert.equal(grid.firstElementChild, kpiRow, "the kpi row is the grid's first block");
   assert.deepEqual(
     [...kpiRow.querySelectorAll("[data-widget]")].map((element) =>
       element.getAttribute("data-widget"),
@@ -260,7 +344,15 @@ test("Generate renders the spec title, a kpi-first grid and loads every widget U
     ["w1"],
     "only the kpi sits in the first row",
   );
+  assert.deepEqual(
+    [...grid.children]
+      .filter((child) => child.classList.contains("dashboard-row") === false)
+      .map((card) => card.getAttribute("data-widget-card")),
+    ["w2", "w3", "w4"],
+    "charts come before the table",
+  );
   assert.deepEqual(widgetIds(container), ["w1", "w2", "w3", "w4"]);
+  assert.equal(fake.graphCalls, 1, "the graph is fetched once for the dashboard");
 
   const kpi = container.querySelector<HTMLElement>("ui-kpi[data-widget='w1']");
   assert.ok(kpi);
@@ -273,6 +365,96 @@ test("Generate renders the spec title, a kpi-first grid and loads every widget U
   assert.ok(table);
   assert.deepEqual(JSON.parse(table.getAttribute("data-bound-rows") ?? "null"), PAGE.items);
   assert.equal(table.getAttribute("data-ds-status"), "ready");
+  assert.equal(
+    table.getAttribute("data-bound-total"),
+    "1",
+    "the page total is bound so the table can show its row range",
+  );
+  const columns: unknown = JSON.parse(table.getAttribute("columns") ?? "[]");
+  assert.deepEqual(
+    columns,
+    [
+      { field: "id", label: "id", type: "number" },
+      { field: "status", label: "status" },
+      { field: "amount", label: "amount", type: "number" },
+    ],
+    "columns are typed from the graph",
+  );
+});
+
+test("widgets lay out kpis first, then charts, then tables, whatever the spec order", async () => {
+  const reordered: DashboardSpec = {
+    title: "Out of order",
+    widgets: [
+      makeWidget({ id: "t1", type: "table", fields: ["id"] }),
+      makeWidget({ id: "k1", y: ["count"] }),
+      makeWidget({ id: "c1", type: "bar-chart", x: "created_at_month", y: ["sum_amount"] }),
+      makeWidget({ id: "c2", type: "line-chart", x: "created_at_month", y: ["count"] }),
+      makeWidget({ id: "k2", title: "Second kpi", y: ["sum_amount"] }),
+    ],
+  };
+  const fake = fakeClient(reordered, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  assert.deepEqual(widgetIds(container), ["k1", "k2", "c1", "c2", "t1"]);
+  const kpiRow = container.querySelector(".dashboard-row");
+  assert.ok(kpiRow);
+  assert.deepEqual(
+    [...kpiRow.querySelectorAll("[data-widget]")].map((element) =>
+      element.getAttribute("data-widget"),
+    ),
+    ["k1", "k2"],
+    "both kpis share the top row",
+  );
+});
+
+test("a page without a total binds no data-bound-total", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: async (url) =>
+      url.includes("/aggregate")
+        ? aggregate(7, 12.5)
+        : { items: PAGE.items, total: null, limit: 25, offset: null },
+  });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  const table = container.querySelector<HTMLElement>("ui-table[data-widget='w4']");
+  assert.ok(table);
+  assert.equal(table.getAttribute("data-bound-total"), null);
+  assert.equal(table.getAttribute("data-ds-status"), "ready");
+});
+
+test("a failed graph fetch still renders the dashboard, with untyped columns", async () => {
+  const fake = fakeClient(SPEC, {
+    responses: defaultResponses(),
+    graphError: new ApiError(503, "the schema graph is unavailable"),
+  });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  assert.equal(errorArea(container).hidden, true, "a missing graph is not a screen error");
+  assert.deepEqual(widgetIds(container), ["w1", "w2", "w3", "w4"]);
+  const table = container.querySelector<HTMLElement>("ui-table[data-widget='w4']");
+  assert.ok(table);
+  const columns: unknown = JSON.parse(table.getAttribute("columns") ?? "[]");
+  assert.deepEqual(
+    columns,
+    [
+      { field: "id", label: "id" },
+      { field: "status", label: "status" },
+      { field: "amount", label: "amount" },
+    ],
+    "without a graph the columns stay plain",
+  );
+  assert.equal(
+    table.getAttribute("data-bound-total"),
+    "1",
+    "totals still bind without a graph",
+  );
 });
 
 test("an empty aggregate answer sets data-ds-status=empty", async () => {
@@ -812,8 +994,14 @@ test("summary text renders under its widget, with a Facts button toggling the fa
     "each fact is one readable line",
   );
 
-  const button = area.querySelector<HTMLElement>("ui-button[data-action='show-facts']");
+  const card = cardFor(container, "w2");
+  const button = card.querySelector<HTMLElement>("ui-button[data-action='show-facts']");
   assert.ok(button, "a Facts button toggles the list");
+  assert.equal(
+    button.parentElement?.classList.contains("widget-footer"),
+    true,
+    "the Facts button sits in the footer row with Show query",
+  );
   button.click();
   assert.equal(list.hidden, false, "Facts shows the list");
   button.click();
@@ -846,7 +1034,7 @@ test("a dropped summary text falls back to the facts list", async () => {
     "there is no text to show",
   );
   assert.equal(
-    area.querySelector("ui-button[data-action='show-facts']"),
+    cardFor(container, "w1").querySelector("ui-button[data-action='show-facts']"),
     null,
     "a visible list needs no toggle button",
   );

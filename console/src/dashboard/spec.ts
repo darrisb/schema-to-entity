@@ -93,6 +93,22 @@ function isDataPage(response: WidgetQueryResponse): response is DataPage {
 }
 
 /**
+ * The total row count a table widget's data page reports (DataPage.total), or
+ * null for aggregate widgets and for a page whose total is absent (the caller
+ * sent total=false). The screen writes it as data-bound-total so ui-table can
+ * show "Showing 1–25 of 8,860"; components older than 0.4.1 ignore it.
+ */
+export function widgetTotal(
+  widget: DashboardWidget,
+  response: WidgetQueryResponse,
+): number | null {
+  if (isAggregateWidget(widget) || !isDataPage(response)) {
+    return null;
+  }
+  return typeof response.total === "number" ? response.total : null;
+}
+
+/**
  * The row array a widget's response holds: AggregateResult.rows for the
  * aggregate widget kinds, DataPage.items for tables.
  */

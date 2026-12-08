@@ -203,19 +203,44 @@ main {
   font-weight: 600;
 }
 
+/* CV-003: widgets read as a dashboard — the kpi row spans the top, charts
+   sit in a two-column grid (one column below 900px), tables take the full
+   width, and every gutter is 16px. The grid reorders nothing; screen.ts
+   appends the cards in kpi, chart, table order and CSS sizes them. */
 .dashboard-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 0.9rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
   align-items: start;
 }
 
-/* Kpis share one full-width row of small tiles above the charts and tables. */
+/* Kpis share one full-width row of tiles above the charts and tables. */
 .dashboard-row {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 0.9rem;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+}
+
+/* Tables span the full width: they can declare many columns. */
+.dashboard-grid ui-card[data-widget-type="table"] {
+  grid-column: 1 / -1;
+}
+
+/* One column below 900px, where two chart columns would be unreadable. */
+@media (max-width: 899px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Charts get a fixed 280px drawing height so tiles in the two-column grid
+   are not tiny: the svg scales its width through its viewBox, so this acts
+   as the guaranteed floor (a hard height would clip a chart whose column is
+   wider than twice 280px). */
+.dashboard-grid ui-bar-chart,
+.dashboard-grid ui-line-chart {
+  min-height: 280px;
 }
 
 /* The widget's plain-language description under the card title; the muted
@@ -234,9 +259,15 @@ main {
   display: block;
 }
 
-.widget-summary ui-button {
-  display: inline-block;
-  margin-top: 0.25rem;
+/* CV-003: the footer line: 'Show query' and 'Facts' are ghost ui-buttons
+   side by side, right-aligned (render.ts puts the Facts button here). */
+.widget-footer {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 0.6rem;
 }
 
 /* The checked facts list, toggled by the Facts button (or shown directly
