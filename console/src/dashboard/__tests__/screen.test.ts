@@ -13,7 +13,7 @@ import type {
   SchemaGraph,
 } from "../../api/types.js";
 import { widgetUrl } from "../spec.js";
-import { startAsk } from "../screen.js";
+import { startAsk, type AskTimers } from "../screen.js";
 
 installDom();
 
@@ -272,10 +272,13 @@ interface ValueElement extends HTMLElement {
 }
 
 /** Mounts the screen in a fresh attached container. */
-function mount(client: ApiClient): { container: HTMLElement; done: () => Promise<void> } {
+function mount(
+  client: ApiClient,
+  timers?: AskTimers,
+): { container: HTMLElement; done: () => Promise<void> } {
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const done = startAsk(container, client);
+  const done = startAsk(container, client, timers);
   return { container, done };
 }
 
@@ -318,6 +321,168 @@ async function ask(
   questionInput(container).value = question;
   generateButton(container).click();
   await done();
+}
+
+/**
+ * CV-007 test support: a SpeechRecognition stand-in (happy-dom has none) the
+ * tests drive by hand, and a timer pair the countdown runs on.
+ */
+
+/** One recognised chunk fed to the mic: its text and whether it is final. */
+interface SpeechChunk {
+  text: string;
+  final: boolean;
+}
+
+/** The result-event shape speech.ts reads off the recognition event. */
+interface SpeechResultEvent {
+  results: {
+    length: number;
+    [index: number]: {
+      isFinal: boolean;
+      length: number;
+      [index: number]: { transcript: string };
+    };
+  };
+}
+
+/** A recognition instance as the tests see it. */
+interface FakeRecognition {
+  interimResults: boolean;
+  startCount: number;
+  stopCount: number;
+  onresult: ((event: SpeechResultEvent) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onend: (() => void) | null;
+}
+
+/**
+ * Puts a SpeechRecognition constructor on the window for the duration of a
+ * test and records the instances the mic button creates. restore() removes
+ * it again, so the button is hidden (as before) for every other test.
+ */
+function installFakeSpeech(): {
+  instances: FakeRecognition[];
+  restore: () => void;
+} {
+  const instances: FakeRecognition[] = [];
+
+  class FakeRecognitionImpl implements FakeRecognition {
+    lang = "";
+    interimResults = false;
+    maxAlternatives = 0;
+    startCount = 0;
+    stopCount = 0;
+    onresult: ((event: SpeechResultEvent) => void) | null = null;
+    onerror: ((event: Event) => void) | null = null;
+    onend: (() => void) | null = null;
+    constructor() {
+      instances.push(this);
+    }
+    start(): void {
+      this.startCount += 1;
+    }
+    stop(): void {
+      this.stopCount += 1;
+    }
+  }
+
+  const scope = window as unknown as { SpeechRecognition?: unknown };
+  scope.SpeechRecognition = FakeRecognitionImpl;
+  return {
+    instances,
+    restore: () => {
+      delete scope.SpeechRecognition;
+    },
+  };
+}
+
+/** Builds a result event whose entries are the given recognised chunks. */
+function speechEvent(chunks: readonly SpeechChunk[]): SpeechResultEvent {
+  const list: SpeechResultEvent["results"] = { length: chunks.length };
+  chunks.forEach((chunk, index) => {
+    list[index] = {
+      isFinal: chunk.final,
+      length: 1,
+      0: { transcript: chunk.text },
+    };
+  });
+  return { results: list };
+}
+
+/**
+ * The AskTimers of a test clock: scheduled callbacks run only when tick
+ * advances the clock, and callbacks a tick itself schedules run within the
+ * same tick when they fall inside it.
+ */
+function fakeTimers(): { timers: AskTimers; tick(ms: number): void } {
+  const scheduled = new Map<number, { at: number; callback: () => void }>();
+  let now = 0;
+  let nextHandle = 1;
+  return {
+    timers: {
+      set: (callback, ms) => {
+        const handle = nextHandle;
+        nextHandle += 1;
+        scheduled.set(handle, { at: now + ms, callback });
+        return handle;
+      },
+      clear: (handle) => {
+        scheduled.delete(handle as number);
+      },
+    },
+    tick: (ms) => {
+      const target = now + ms;
+      for (;;) {
+        let dueHandle: number | null = null;
+        let dueAt = Infinity;
+        for (const [handle, entry] of scheduled) {
+          if (entry.at <= target && entry.at < dueAt) {
+            dueHandle = handle;
+            dueAt = entry.at;
+          }
+        }
+        if (dueHandle === null) {
+          break;
+        }
+        const due = scheduled.get(dueHandle);
+        if (due === undefined) {
+          break;
+        }
+        scheduled.delete(dueHandle);
+        now = due.at;
+        due.callback();
+      }
+      now = target;
+    },
+  };
+}
+
+/** The countdown's Cancel button of a screen. */
+function cancelButton(container: HTMLElement): HTMLElement {
+  const found = container.querySelector<HTMLElement>(
+    "ui-button[data-action='cancel-generation']",
+  );
+  assert.ok(found, "the Cancel button is on screen");
+  return found;
+}
+
+/** The mic button of a screen. */
+function micButton(container: HTMLElement): HTMLElement {
+  const found = container.querySelector<HTMLElement>(
+    "ui-button[data-action='mic']",
+  );
+  assert.ok(found, "the mic button is on screen");
+  return found;
+}
+
+/** The current screen status text. */
+function statusText(container: HTMLElement): string {
+  const status = container.querySelector<HTMLElement>(
+    "ui-text[data-info='status']",
+  );
+  assert.ok(status, "the status line is on screen");
+  return status.getAttribute("content") ?? "";
 }
 
 test("Generate renders the spec title, a kpi-first grid and loads every widget URL", async () => {
@@ -1337,4 +1502,192 @@ test("a follow-up replaces the interpretation with the updated one", async () =>
     ["quarter means calendar quarter"],
     "the follow-up's assumptions now show",
   );
+});
+
+// CV-007: a spoken question appears on screen and waits a countdown before
+// it generates, so mistakes can be fixed first.
+
+test("a spoken question streams interim text, counts down, then generates as a follow-up", async () => {
+  const speech = installFakeSpeech();
+  const clock = fakeTimers();
+  try {
+    const fake = fakeClient(SPEC, { responses: defaultResponses() });
+    const { container, done } = mount(fake.client, clock.timers);
+    await ask(container, done, "revenue by month");
+    assert.deepEqual(fake.sentPrevious, [null]);
+
+    micButton(container).click();
+    const recognition = speech.instances[0];
+    assert.ok(recognition, "clicking the mic starts recognition");
+    assert.equal(recognition.startCount, 1);
+    assert.equal(recognition.interimResults, true, "interim results are requested");
+    assert.equal(
+      micButton(container).getAttribute("label"),
+      "Listening…",
+      "the button reads Listening… while listening",
+    );
+
+    recognition.onresult?.(speechEvent([{ text: "add refunds ", final: false }]));
+    assert.equal(
+      questionInput(container).value,
+      "add refunds",
+      "words appear in the box while speaking",
+    );
+    assert.deepEqual(fake.generated, ["revenue by month"], "interim text never generates");
+    assert.equal(cancelButton(container).hidden, true, "no countdown before the final result");
+
+    recognition.onresult?.(speechEvent([{ text: "add refunds by month", final: true }]));
+    assert.equal(questionInput(container).value, "add refunds by month");
+    assert.equal(statusText(container), "Generating in 3…", "the transcript waits, not fires");
+    assert.equal(cancelButton(container).hidden, false, "Cancel is offered next to it");
+    assert.equal(cancelButton(container).getAttribute("variant"), "ghost");
+    assert.deepEqual(fake.generated, ["revenue by month"], "nothing is sent yet");
+
+    clock.tick(1000);
+    assert.equal(statusText(container), "Generating in 2…", "it counts down each second");
+    clock.tick(1000);
+    assert.equal(statusText(container), "Generating in 1…");
+    assert.deepEqual(fake.generated, ["revenue by month"]);
+
+    clock.tick(1000);
+    await done();
+    assert.deepEqual(
+      fake.generated,
+      ["revenue by month", "add refunds by month"],
+      "generation starts at zero",
+    );
+    assert.deepEqual(
+      fake.sentPrevious,
+      [null, SPEC],
+      "the spoken question updates the dashboard, like the button",
+    );
+    assert.equal(cancelButton(container).hidden, true, "Cancel is gone once it fired");
+    assert.equal(statusText(container), "", "the countdown note is cleared");
+
+    recognition.onend?.();
+    assert.equal(
+      micButton(container).getAttribute("label"),
+      "🎤 Speak",
+      "recognition ending restores the idle label",
+    );
+  } finally {
+    speech.restore();
+  }
+});
+
+test("pressing the mic again stops listening, and the final transcript still counts down", async () => {
+  const speech = installFakeSpeech();
+  const clock = fakeTimers();
+  try {
+    const fake = fakeClient(SPEC, { responses: defaultResponses() });
+    const { container, done } = mount(fake.client, clock.timers);
+
+    micButton(container).click();
+    const recognition = speech.instances[0];
+    assert.ok(recognition);
+    assert.equal(micButton(container).getAttribute("label"), "Listening…");
+
+    micButton(container).click();
+    assert.equal(recognition.stopCount, 1, "the second press stops recognition");
+    assert.equal(
+      micButton(container).getAttribute("label"),
+      "🎤 Speak",
+      "the button reads idle again right away",
+    );
+
+    // The browser delivers the final result after stop(), and the countdown runs.
+    recognition.onresult?.(speechEvent([{ text: "revenue by month", final: true }]));
+    assert.equal(questionInput(container).value, "revenue by month");
+    assert.equal(statusText(container), "Generating in 3…");
+    clock.tick(3000);
+    await done();
+    assert.deepEqual(fake.generated, ["revenue by month"]);
+  } finally {
+    speech.restore();
+  }
+});
+
+test("typing in the question box stops the countdown and leaves the text for editing", async () => {
+  const speech = installFakeSpeech();
+  const clock = fakeTimers();
+  try {
+    const fake = fakeClient(SPEC, { responses: defaultResponses() });
+    const { container } = mount(fake.client, clock.timers);
+
+    micButton(container).click();
+    const recognition = speech.instances[0];
+    assert.ok(recognition);
+    recognition.onresult?.(speechEvent([{ text: "revenue by month", final: true }]));
+    assert.equal(statusText(container), "Generating in 3…");
+
+    clock.tick(1000);
+    questionInput(container).value = "revenue by quarter";
+    questionInput(container).dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(statusText(container), "", "the countdown note is gone");
+    assert.equal(cancelButton(container).hidden, true, "Cancel disappears with it");
+
+    clock.tick(10_000);
+    assert.deepEqual(fake.generated, [], "no generate ever fires");
+    assert.equal(
+      questionInput(container).value,
+      "revenue by quarter",
+      "the corrected text stays put",
+    );
+  } finally {
+    speech.restore();
+  }
+});
+
+test("focusing the question box stops the countdown too", async () => {
+  const speech = installFakeSpeech();
+  const clock = fakeTimers();
+  try {
+    const fake = fakeClient(SPEC, { responses: defaultResponses() });
+    const { container } = mount(fake.client, clock.timers);
+
+    micButton(container).click();
+    const recognition = speech.instances[0];
+    assert.ok(recognition);
+    recognition.onresult?.(speechEvent([{ text: "revenue by month", final: true }]));
+    assert.equal(statusText(container), "Generating in 3…");
+
+    questionInput(container).dispatchEvent(new Event("focus", { bubbles: true }));
+    assert.equal(statusText(container), "");
+    assert.equal(cancelButton(container).hidden, true);
+    clock.tick(10_000);
+    assert.deepEqual(fake.generated, [], "the countdown is really dead");
+    assert.equal(questionInput(container).value, "revenue by month");
+  } finally {
+    speech.restore();
+  }
+});
+
+test("the Cancel button stops the countdown and leaves the transcript for editing", async () => {
+  const speech = installFakeSpeech();
+  const clock = fakeTimers();
+  try {
+    const fake = fakeClient(SPEC, { responses: defaultResponses() });
+    const { container } = mount(fake.client, clock.timers);
+
+    micButton(container).click();
+    const recognition = speech.instances[0];
+    assert.ok(recognition);
+    recognition.onresult?.(speechEvent([{ text: "revenue by month", final: true }]));
+    assert.equal(statusText(container), "Generating in 3…");
+
+    clock.tick(1000);
+    cancelButton(container).click();
+    assert.equal(statusText(container), "", "the countdown note is gone");
+    assert.equal(cancelButton(container).hidden, true, "and the button with it");
+
+    clock.tick(10_000);
+    assert.deepEqual(fake.generated, [], "nothing generates after Cancel");
+    assert.equal(
+      questionInput(container).value,
+      "revenue by month",
+      "the transcript is kept for editing",
+    );
+  } finally {
+    speech.restore();
+  }
 });

@@ -61,6 +61,17 @@
  * dashboard (panel included) is rebuilt per answer, a follow-up replaces it
  * with the updated spec's interpretation.
  *
+ * CV-007: a spoken question is shown, not fired. While listening the mic
+ * button reads 'Listening…' and interim results stream into the question
+ * box; clicking the mic again stops listening. When recognition ends, the
+ * final transcript sits in the question box and a countdown starts: 'Generating
+ * in 3…' counting down each second, with a Cancel ghost button. At zero the
+ * question generates exactly like a button press (a follow-up while a
+ * dashboard is on screen). Typing in or focusing the question box, or pressing
+ * Cancel, stops the countdown and leaves the text for editing. The countdown
+ * runs on injected timers (AskTimers, defaulting to setTimeout/clearTimeout)
+ * so tests can drive its seconds.
+ *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
  */
@@ -94,6 +105,23 @@ import { createMicButton } from "./speech.js";
 interface ValueElement extends HTMLElement {
   value: string;
 }
+
+/**
+ * CV-007: the timer functions the voice countdown runs on, injected so tests
+ * can fake the seconds. Defaults to the plain setTimeout/clearTimeout pair.
+ */
+export interface AskTimers {
+  set(callback: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const defaultTimers: AskTimers = {
+  set: (callback, ms) => setTimeout(callback, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** CV-007: seconds the spoken question waits on screen before it generates. */
+const VOICE_COUNTDOWN_SECONDS = 3;
 
 /**
  * The last five questions that produced a dashboard, newest first, kept in
@@ -207,6 +235,7 @@ function createInterpretationPanel(
 export function startAsk(
   container: HTMLElement,
   client: ApiClient,
+  timers: AskTimers = defaultTimers,
 ): () => Promise<void> {
   const header = document.createElement("ui-card");
   header.setAttribute("title", "Ask");
@@ -237,6 +266,7 @@ export function startAsk(
   newButton.setAttribute("data-action", "new-dashboard");
   newButton.hidden = true;
   newButton.addEventListener("click", () => {
+    stopVoiceCountdown();
     clearDashboard();
     clearError();
     clearStatus();
@@ -250,9 +280,59 @@ export function startAsk(
   quickPicks.className = "quick-questions";
   quickPicks.hidden = true;
 
-  const micButton = createMicButton((transcript) => {
-    questionInput.value = transcript.trim();
-    void begin(generate);
+  // CV-007: the question a spoken transcript starts is shown, not fired: the
+  // countdown under the question box announces the coming generate and gives
+  // the user the second to correct it.
+  let countdownHandle: unknown = null;
+
+  const cancelButton = document.createElement("ui-button");
+  cancelButton.setAttribute("label", "Cancel");
+  cancelButton.setAttribute("variant", "ghost");
+  cancelButton.setAttribute("data-action", "cancel-generation");
+  cancelButton.hidden = true;
+  cancelButton.addEventListener("click", () => {
+    stopVoiceCountdown();
+  });
+
+  /** Kills a running countdown, clears its note; the text stays for editing. */
+  function stopVoiceCountdown(): void {
+    if (countdownHandle === null) {
+      return;
+    }
+    timers.clear(countdownHandle);
+    countdownHandle = null;
+    cancelButton.hidden = true;
+    clearStatus();
+  }
+
+  /** Shows 'Generating in n…' once a second, then generates at zero. */
+  function startVoiceCountdown(): void {
+    stopVoiceCountdown();
+    cancelButton.hidden = false;
+    let remaining = VOICE_COUNTDOWN_SECONDS;
+    const showStep = (): void => {
+      showStatus(`Generating in ${remaining}…`);
+      remaining -= 1;
+      countdownHandle = timers.set(() => {
+        if (remaining === 0) {
+          stopVoiceCountdown();
+          void begin(generate);
+          return;
+        }
+        showStep();
+      }, 1000);
+    };
+    showStep();
+  }
+
+  const micButton = createMicButton((transcript, isFinal) => {
+    // Interim text lands in the box while speaking; the final transcript
+    // starts the countdown, after which a generate is a follow-up just like
+    // pressing the button.
+    questionInput.value = transcript;
+    if (isFinal) {
+      startVoiceCountdown();
+    }
   });
 
   const askRow = document.createElement("div");
@@ -261,6 +341,7 @@ export function startAsk(
   askRow.appendChild(generateButton);
   askRow.appendChild(newButton);
   askRow.appendChild(micButton);
+  askRow.appendChild(cancelButton);
   ask.appendChild(askRow);
   ask.appendChild(quickPicks);
   ask.appendChild(status);
@@ -268,6 +349,15 @@ export function startAsk(
   // Enter in the question box generates, like clicking the button.
   questionInput.addEventListener("submit", () => {
     void begin(generate);
+  });
+
+  // CV-007: touching the question box — typing in it or focusing it — stops
+  // the voice countdown; the text stays so it can be corrected by hand.
+  questionInput.addEventListener("input", () => {
+    stopVoiceCountdown();
+  });
+  questionInput.addEventListener("focus", () => {
+    stopVoiceCountdown();
   });
 
   const errorArea = document.createElement("div");
@@ -611,6 +701,8 @@ export function startAsk(
 
   /** One generate run: status and disabled button, then the outcome. */
   async function generate(): Promise<void> {
+    // A countdown that is still running belongs to this question now.
+    stopVoiceCountdown();
     const question = questionInput.value.trim();
     if (question === "") {
       showError("Type a question first.");

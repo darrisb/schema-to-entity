@@ -33,7 +33,8 @@ It only calls Schema to Entity's own `/api/...` endpoints with relative URLs
 
 | Route | What it does |
 | --- | --- |
-| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first, charts two columns wide, tables full width) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. Each card shows the widget's spec description under its title, a **Show query** toggle and, after the `POST /api/dashboards/summary` pass, a checked summary sentence with a **Facts** button toggling the numbers behind it — see the Ask section below. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. While a dashboard is on screen the button reads **Update dashboard** and each further question is sent with the current spec as `previous`, refining the dashboard in place; **New dashboard** clears it so the next question starts fresh. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition. |
+| `#/ask` | Ask a question, get a dashboard. A question goes to `POST /api/dashboards/generate`, which answers with a validated LLM dashboard spec; the screen renders the spec's title and widget cards (`ui-kpi`, `ui-bar-chart`, `ui-line-chart`, `ui-table` — kpis in a row first, charts two columns wide, tables full width) and then loads every widget's own query in parallel through the normal read-only data API, so no number on screen comes from the spec. Each card shows the widget's spec description under its title, a **Show query** toggle and, after the `POST /api/dashboards/summary` pass, a checked summary sentence with a **Facts** button toggling the numbers behind it — see the Ask section below. A failed widget keeps its failure on its card; generation failures (validation errors, an unreachable LLM) show in the screen banner. While a dashboard is on screen the button reads **Update dashboard** and each further question is sent with the current spec as `previous`, refining the dashboard in place; **New dashboard** clears it so the next question starts fresh. The last five successful questions are remembered in memory as quick-pick buttons, and a 🎤 Speak button fills the question box from speech recognition, with a
+visible transcript and a cancelable countdown before it generates. |
 | `#/relationships` | Lists proposed relationships grouped by status (from `GET /api/graph`) with Confirm/Reject buttons. Decisions go through `PUT /api/graph/overlay/relationships` (Undo sends status `null`) and Remove through `DELETE /api/graph/overlay/relationships`, then the document reloads. A Refresh button re-fetches (also the escape hatch for a hung request). |
 | `#/links` | Form to assert a manual link between two columns (entity and column pickers are `ui-dropdown`s refilled per selection), plus the list of existing manual links with Remove buttons. Validation is local first, so an invalid pair sends no request. |
 | `#/labels` | Picks an entity, then shows one card per entity/column with Label and Description inputs and Save/Clear pairs wired to `PUT`/`DELETE /api/graph/overlay/labels`. Save is disabled until a field differs from its stored value; a successful write reloads the document. |
@@ -104,9 +105,16 @@ The 🎤 Speak button uses the browser's built-in speech recognition
   and neither does the happy-dom test DOM, so the button is simply hidden
   when recognition is unavailable (the screen keeps its layout).
 
-The button listens once and puts the final transcript in the question box,
-which then generates like a typed question. The console holds no audio and no
-transcripts: recognition happens entirely in the browser.
+Clicking the button starts listening — it reads **Listening…** and pressing it
+again stops — and interim results stream the words into the question box while
+speaking. When recognition ends the final transcript sits in the box under a
+**Generating in 3…** countdown (one second per step) with a **Cancel** ghost
+button; at zero the question generates exactly like a typed one (a follow-up
+while a dashboard is on screen). Typing in or focusing the question box, or
+pressing Cancel, stops the countdown and leaves the text for editing. The
+countdown runs on injectable timers (`startAsk`'s `AskTimers` argument) so
+tests can fake its seconds. The console holds no audio and no transcripts:
+recognition happens entirely in the browser.
 
 ### Pointing the dashboard LLM at a local llama.cpp server
 
