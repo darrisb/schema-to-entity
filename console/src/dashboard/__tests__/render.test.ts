@@ -237,7 +237,7 @@ test("table columns are typed from the graph categories", () => {
     [
       ["id", "number"], // NUMBER columns count, whatever the name
       ["status", undefined], // TEXT has no type attribute
-      ["paid", undefined], // BOOLEAN stays text
+      ["paid", "text"], // BOOLEAN is declared as an explicit text cell
       ["created_at", "date"],
       ["due_date", "date"],
       ["amount", "number"],

@@ -116,9 +116,10 @@ function lineChartElement(widget: DashboardWidget): HTMLElement {
 /**
  * The cell kinds this console asks ui-table for, a subset of the component's
  * TableCellType: badge, link, button and percent cells belong to other
- * screens, and plain text is the component default, left off the attribute.
+ * screens. Booleans are declared explicitly as text; TEXT, OTHER and
+ * unknown columns stay on the component default (no type).
  */
-type DashboardTableColumnType = "number" | "currency" | "date";
+type DashboardTableColumnType = "text" | "number" | "currency" | "date";
 
 interface DashboardTableColumn {
   field: string;
@@ -132,8 +133,9 @@ const CURRENCY_COLUMN_WORDS = ["amount", "total", "price", "cost", "revenue"];
 /**
  * The ui-table column type for one declared field: the graph category maps
  * NUMBER to number (to currency when the widget is formatted as currency and
- * the name reads like money) and DATE/TIMESTAMP to date; BOOLEAN, TEXT,
- * OTHER and columns the graph does not know stay the text default (no type).
+ * the name reads like money), DATE/TIMESTAMP to date and BOOLEAN to an
+ * explicit text cell; TEXT, OTHER and columns the graph does not know stay
+ * the text default (no type).
  */
 function tableColumnType(
   field: string,
@@ -150,6 +152,9 @@ function tableColumnType(
   }
   if (category === "DATE" || category === "TIMESTAMP") {
     return "date";
+  }
+  if (category === "BOOLEAN") {
+    return "text";
   }
   return undefined;
 }

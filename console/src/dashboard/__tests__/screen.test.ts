@@ -902,6 +902,44 @@ test("New dashboard while the new spec renders leaves no dashboard to update", a
   );
 });
 
+test("New dashboard while the graph fetches never redraws the cleared screen", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+  await ask(container, done, "revenue by month");
+
+  let releaseGraph: ((graph: SchemaGraph) => void) | undefined;
+  fake.client.getGraph = () =>
+    new Promise<SchemaGraph>((resolve) => {
+      releaseGraph = resolve;
+    });
+
+  questionInput(container).value = "make it quarterly";
+  generateButton(container).click();
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+  newDashboardButton(container).click();
+  releaseGraph?.(GRAPH);
+  await done();
+
+  assert.deepEqual(
+    widgetIds(container),
+    [],
+    "the stale spec is dropped before it reaches the cleared screen",
+  );
+  assert.equal(
+    fake.urls.length,
+    SPEC.widgets.length,
+    "the dropped dashboard loads no widgets",
+  );
+  assert.equal(
+    newDashboardButton(container).hidden,
+    true,
+    "its spec is not offered as the one to update",
+  );
+});
+
 test("a failed follow-up clears the dashboard and resets the controls", async () => {
   const fake = fakeClient(SPEC, { responses: defaultResponses() });
   const { container, done } = mount(fake.client);

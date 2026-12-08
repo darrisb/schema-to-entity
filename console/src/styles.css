@@ -235,12 +235,15 @@ main {
 }
 
 /* Charts get a fixed 280px drawing height so tiles in the two-column grid
-   are not tiny: the svg scales its width through its viewBox, so this acts
-   as the guaranteed floor (a hard height would clip a chart whose column is
-   wider than twice 280px). */
+   are not tiny. The svg scales with its host width through a 600x300
+   viewBox, so past 560px of width it would grow taller than the box
+   (only possible in the single column below 900px): the max-width keeps
+   the drawing inside the fixed height, centred in the card. */
 .dashboard-grid ui-bar-chart,
 .dashboard-grid ui-line-chart {
-  min-height: 280px;
+  height: 280px;
+  max-width: 560px;
+  margin-inline: auto;
 }
 
 /* The widget's plain-language description under the card title; the muted

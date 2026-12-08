@@ -419,10 +419,19 @@ export function startAsk(
 
   /**
    * Renders the spec's title and grid (after one graph fetch for column
-   * types), then loads every widget in parallel.
+   * types), then loads every widget in parallel. If the dashboard was
+   * cleared while the graph loaded, nothing is rendered at all.
    */
-  async function renderDashboard(spec: DashboardSpec): Promise<void> {
+  async function renderDashboard(
+    spec: DashboardSpec,
+    generation: number,
+  ): Promise<void> {
     const graph = await dashboardGraph();
+    if (generation !== dashboardGeneration) {
+      // New dashboard was clicked while the graph fetched: this answer
+      // belongs to a cleared dashboard, so leave the fresh results alone.
+      return;
+    }
     const title = document.createElement("h2");
     title.className = "dashboard-title";
     title.textContent = spec.title;
@@ -514,7 +523,7 @@ export function startAsk(
         return;
       }
       rememberQuestion(question);
-      await renderDashboard(result.spec);
+      await renderDashboard(result.spec, generation);
       if (generation !== dashboardGeneration) {
         // Cleared while the widgets and summaries loaded: the cards are gone
         // with it, so nothing of this spec becomes the dashboard to update.
