@@ -52,12 +52,22 @@
  * "Total: $40,666,508.72", "Top share: 46.2%", "Change: +153%", with
  * counts as plain integers (formatFact in facts.ts).
  *
+ * CV-006: when the spec carries an interpretation, a muted panel sits above
+ * the widgets: 'I understood:' followed by the restated question, one small
+ * neutral outline badge per plain-language filter plus the breakdown, and a
+ * short muted 'Assuming:' list when the answer named assumptions. Every line
+ * is textContent or a ui-badge label attribute, never innerHTML. The panel
+ * stays hidden when the spec has no interpretation, and because the whole
+ * dashboard (panel included) is rebuilt per answer, a follow-up replaces it
+ * with the updated spec's interpretation.
+ *
  * Like every screen, startAsk returns a pending() accessor that resolves
  * once all screen work started so far has finished.
  */
 
 import { ApiError, type ApiClient } from "../api/client.js";
 import type {
+  DashboardInterpretation,
   DashboardResult,
   DashboardSpec,
   DashboardSummaries,
@@ -104,6 +114,90 @@ const VALIDATION_HEADING = "Couldn't build a dashboard for that question";
 const VALIDATION_ADVICE = "Try rephrasing it, or ask about fewer things at once.";
 const MODEL_HEADING = "The AI model didn't respond";
 const NO_SPEC_DETAIL = "No valid dashboard could be generated for that question.";
+
+/**
+ * CV-006: one small neutral outline ui-badge; the label attribute carries the
+ * plain-language text, which the component renders as text, never as HTML.
+ */
+function interpretationBadge(kind: string, label: string): HTMLElement {
+  const badge = document.createElement("ui-badge");
+  badge.setAttribute("data-badge", kind);
+  badge.setAttribute("label", label);
+  badge.setAttribute("tone", "neutral");
+  badge.setAttribute("variant", "outline");
+  return badge;
+}
+
+/**
+ * CV-006: the 'I understood' panel above the widgets — the restated question,
+ * one neutral outline badge per filter and for the breakdown, and a muted
+ * 'Assuming:' list of the assumptions. The texts are bounded plain display
+ * text (the spec validator says so) and every one of them is set with
+ * textContent or a label attribute; blank entries render nothing. The panel
+ * is empty and hidden when the spec carries no interpretation (specs from
+ * before it, or answers that omitted it) or shows nothing displayable.
+ */
+function createInterpretationPanel(
+  interpretation: DashboardInterpretation | null,
+): HTMLElement {
+  const panel = document.createElement("div");
+  panel.className = "dashboard-interpreted";
+  panel.setAttribute("data-interpreted", "");
+  if (interpretation === null) {
+    panel.hidden = true;
+    return panel;
+  }
+
+  const children: HTMLElement[] = [];
+  const restated = interpretation.restated.trim();
+  if (restated !== "") {
+    const line = document.createElement("p");
+    line.className = "interpreted-restated";
+    const heading = document.createElement("span");
+    heading.className = "interpreted-heading";
+    heading.textContent = "I understood:";
+    line.appendChild(heading);
+    line.appendChild(document.createTextNode(` ${restated}`));
+    children.push(line);
+  }
+
+  const badges = interpretation.filters
+    .filter((filter) => filter.trim() !== "")
+    .map((filter) => interpretationBadge("filter", filter));
+  const breakdown = interpretation.breakdown;
+  if (breakdown !== null && breakdown.trim() !== "") {
+    badges.push(interpretationBadge("breakdown", breakdown));
+  }
+  if (badges.length > 0) {
+    const row = document.createElement("div");
+    row.className = "interpreted-badges";
+    row.append(...badges);
+    children.push(row);
+  }
+
+  const assumptions = interpretation.assumptions.filter(
+    (assumption) => assumption.trim() !== "",
+  );
+  if (assumptions.length > 0) {
+    const box = document.createElement("div");
+    box.className = "interpreted-assumptions";
+    const heading = document.createElement("p");
+    heading.className = "interpreted-heading";
+    heading.textContent = "Assuming:";
+    const list = document.createElement("ul");
+    for (const assumption of assumptions) {
+      const item = document.createElement("li");
+      item.textContent = assumption;
+      list.appendChild(item);
+    }
+    box.append(heading, list);
+    children.push(box);
+  }
+
+  panel.replaceChildren(...children);
+  panel.hidden = children.length === 0;
+  return panel;
+}
 
 /**
  * Builds the Ask screen inside container, generating through client.
@@ -426,9 +520,10 @@ export function startAsk(
   }
 
   /**
-   * Renders the spec's title and grid (after one graph fetch for column
-   * types), then loads every widget in parallel. If the dashboard was
-   * cleared while the graph loaded, nothing is rendered at all.
+   * Renders the spec's title and interpretation panel (CV-006) above its
+   * grid (after one graph fetch for column types), then loads every widget in
+   * parallel. If the dashboard was cleared while the graph loaded, nothing is
+   * rendered at all.
    */
   async function renderDashboard(
     spec: DashboardSpec,
@@ -444,12 +539,20 @@ export function startAsk(
     title.className = "dashboard-title";
     title.textContent = spec.title;
 
+    // CV-006: the interpretation is rebuilt with every rendered spec, so a
+    // follow-up answer replaces the panel; none means a hidden, empty one.
+    const interpreted = createInterpretationPanel(spec.interpretation ?? null);
+
     dashboard = spec.widgets.map((widget) => ({
       widget,
       card: createWidgetCard(widget, graph),
     }));
     const entries = dashboard;
-    results.replaceChildren(title, gridElement(entries.map((entry) => entry.card)));
+    results.replaceChildren(
+      title,
+      interpreted,
+      gridElement(entries.map((entry) => entry.card)),
+    );
     await Promise.all(
       entries.map((entry) => loadWidget(entry.widget, entry.card)),
     );

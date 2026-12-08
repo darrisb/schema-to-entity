@@ -203,6 +203,51 @@ main {
   font-weight: 600;
 }
 
+/* CV-006: the 'I understood' panel above the widgets — a muted box with the
+   restated question, small neutral outline badges for the filters and the
+   breakdown, and the 'Assuming:' list. Hidden when the spec has none, so no
+   interpretation ever leaves an empty panel on screen. */
+.dashboard-interpreted {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--console-border);
+  border-radius: 0.375rem;
+  background: var(--console-muted);
+  color: var(--console-text-muted);
+  font-size: 0.875rem;
+}
+
+.interpreted-heading {
+  font-weight: 600;
+}
+
+.interpreted-restated {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.interpreted-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+}
+
+.interpreted-assumptions {
+  margin-top: 0.5rem;
+}
+
+.interpreted-assumptions p {
+  margin: 0;
+}
+
+.interpreted-assumptions ul {
+  margin: 0.15rem 0 0;
+  padding-left: 1.1rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 /* CV-003: widgets read as a dashboard — the kpi row spans the top, charts
    sit in a two-column grid (one column below 900px), tables take the full
    width, and every gutter is 16px. The grid reorders nothing; screen.ts

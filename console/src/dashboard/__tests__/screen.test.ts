@@ -4,6 +4,7 @@ import { installDom } from "../../test-support/dom.js";
 import { ApiError, type ApiClient } from "../../api/client.js";
 import type {
   AggregateResult,
+  DashboardInterpretation,
   DashboardResult,
   DashboardSpec,
   DashboardSummaries,
@@ -1153,5 +1154,187 @@ test("cards show Writing summaries… while the summary call is in flight", asyn
     container.querySelectorAll("ui-text.widget-summary-pending").length,
     0,
     "the notes are cleared once the call returns",
+  );
+});
+
+/** CV-006: SPEC carrying the interpretation an answer may deliver with it. */
+function interpretedSpec(interpretation: DashboardInterpretation): DashboardSpec {
+  return { ...SPEC, interpretation };
+}
+
+test("the interpretation shows above the widgets: restated, filter and breakdown badges, assumptions", async () => {
+  const spec = interpretedSpec({
+    restated: "Paid revenue per month since January 2026",
+    measure: "sum of amount",
+    from: "billing:invoices",
+    filters: ["status is paid", "created on or after 2026-01-01"],
+    breakdown: "by month",
+    assumptions: ["revenue means paid invoices", "2026 means this year"],
+  });
+  const fake = fakeClient(spec, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  const panel = container.querySelector<HTMLElement>("[data-interpreted]");
+  assert.ok(panel, "the 'I understood' panel is on screen");
+  assert.equal(panel.hidden, false);
+
+  const restated = panel.querySelector<HTMLElement>(".interpreted-restated");
+  assert.ok(restated);
+  assert.equal(
+    restated.textContent,
+    "I understood: Paid revenue per month since January 2026",
+    "the panel leads with the restated question",
+  );
+
+  const badges = [...panel.querySelectorAll<HTMLElement>("ui-badge")];
+  assert.deepEqual(
+    badges.map((badge) => badge.getAttribute("data-badge")),
+    ["filter", "filter", "breakdown"],
+  );
+  assert.deepEqual(
+    badges.map((badge) => badge.getAttribute("label")),
+    ["status is paid", "created on or after 2026-01-01", "by month"],
+    "one badge per filter, then the breakdown",
+  );
+  for (const badge of badges) {
+    assert.equal(badge.getAttribute("tone"), "neutral");
+    assert.equal(badge.getAttribute("variant"), "outline");
+  }
+
+  const assumptions = panel.querySelector<HTMLElement>(".interpreted-assumptions");
+  assert.ok(assumptions, "the assumptions form a list");
+  assert.ok(
+    (assumptions.textContent ?? "").startsWith("Assuming:"),
+    "the list starts with 'Assuming:'",
+  );
+  assert.deepEqual(
+    [...assumptions.querySelectorAll("li")].map((item) => item.textContent),
+    ["revenue means paid invoices", "2026 means this year"],
+  );
+
+  const grid = container.querySelector(".dashboard-grid");
+  assert.ok(grid);
+  assert.equal(panel.nextElementSibling, grid, "the panel sits above the widget grid");
+});
+
+test("interpretation text reaches the DOM as text, never as HTML", async () => {
+  const sneaky = '<img src=x onerror="alert(1)">paid invoices';
+  const spec = interpretedSpec({
+    restated: sneaky,
+    measure: null,
+    from: null,
+    filters: [sneaky],
+    breakdown: sneaky,
+    assumptions: [sneaky],
+  });
+  const fake = fakeClient(spec, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  const panel = container.querySelector<HTMLElement>("[data-interpreted]");
+  assert.ok(panel);
+  const restated = panel.querySelector<HTMLElement>(".interpreted-restated");
+  assert.ok(restated);
+  assert.equal(restated.textContent, `I understood: ${sneaky}`, "shown verbatim");
+  assert.equal(restated.children.length, 1, "only the label span was built");
+  assert.equal(panel.querySelector("img"), null, "no element was built from the text");
+
+  const item = panel.querySelector<HTMLElement>(".interpreted-assumptions li");
+  assert.ok(item);
+  assert.equal(item.textContent, sneaky);
+  assert.ok(
+    item.innerHTML.includes("&lt;img"),
+    "the markup reaches the DOM escaped",
+  );
+
+  const badge = panel.querySelector<HTMLElement>("ui-badge[data-badge='filter']");
+  assert.ok(badge);
+  assert.equal(
+    badge.getAttribute("label"),
+    sneaky,
+    "badge text goes in as the label attribute",
+  );
+});
+
+test("a spec without an interpretation keeps the panel hidden", async () => {
+  const fake = fakeClient(SPEC, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+
+  const panel = container.querySelector<HTMLElement>("[data-interpreted]");
+  assert.ok(panel, "the panel is in the layout");
+  assert.equal(panel.hidden, true, "nothing to show means nothing on screen");
+  assert.equal(panel.childElementCount, 0);
+  assert.deepEqual(
+    widgetIds(container),
+    ["w1", "w2", "w3", "w4"],
+    "the widgets render as before",
+  );
+});
+
+test("a follow-up replaces the interpretation with the updated one", async () => {
+  const first = interpretedSpec({
+    restated: "Paid revenue per month",
+    measure: null,
+    from: null,
+    filters: ["status is paid"],
+    breakdown: "by month",
+    assumptions: [],
+  });
+  const second = interpretedSpec({
+    restated: "Paid revenue per quarter",
+    measure: null,
+    from: null,
+    filters: ["status is paid", "created in 2026"],
+    breakdown: "by quarter",
+    assumptions: ["quarter means calendar quarter"],
+  });
+  const fake = fakeClient(first, { responses: defaultResponses() });
+  const { container, done } = mount(fake.client);
+
+  await ask(container, done, "revenue by month");
+  assert.equal(
+    container.querySelector<HTMLElement>(".interpreted-restated")?.textContent,
+    "I understood: Paid revenue per month",
+  );
+  assert.equal(
+    container.querySelector(".interpreted-assumptions"),
+    null,
+    "no assumptions means no list",
+  );
+
+  const original = fake.client.generateDashboard;
+  fake.client.generateDashboard = async (question, previous) => {
+    await original(question, previous);
+    return { spec: second, errors: [], attempts: 1 };
+  };
+  await ask(container, done, "make it quarterly");
+
+  const panels = container.querySelectorAll("[data-interpreted]");
+  assert.equal(panels.length, 1, "the answer replaces the panel, not stacks a second");
+  const panel = panels[0] as HTMLElement;
+  assert.equal(panel.hidden, false);
+  assert.equal(
+    panel.querySelector<HTMLElement>(".interpreted-restated")?.textContent,
+    "I understood: Paid revenue per quarter",
+    "the restatement is the updated one",
+  );
+  assert.deepEqual(
+    [...panel.querySelectorAll<HTMLElement>("ui-badge")].map((badge) =>
+      badge.getAttribute("label"),
+    ),
+    ["status is paid", "created in 2026", "by quarter"],
+    "the badges are the updated filters and breakdown",
+  );
+  assert.deepEqual(
+    [...panel.querySelectorAll<HTMLElement>(".interpreted-assumptions li")].map(
+      (item) => item.textContent,
+    ),
+    ["quarter means calendar quarter"],
+    "the follow-up's assumptions now show",
   );
 });
