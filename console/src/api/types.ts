@@ -153,8 +153,36 @@ export interface DashboardWidget {
   format: DashboardWidgetFormat | null;
 }
 
-/** A dashboard description (com.example.dynamicmeta.dashboard.DashboardSpec). */
+/**
+ * What the model understood before it built the widgets
+ * (com.example.dynamicmeta.dashboard.DashboardInterpretation): the question
+ * restated, the measure as function and column, the entity the answer starts
+ * from, its filters and breakdown in plain words, and the assumptions made.
+ * All bounded plain text, never SQL. The list fields always arrive, empty
+ * when the answer named none; measure, from and breakdown may be null.
+ */
+export interface DashboardInterpretation {
+  /** The question restated in one plain sentence. */
+  restated: string;
+  /** The measure as function and column, e.g. "sum of amount". */
+  measure: string | null;
+  /** The starting entity as "source:entity"; null or blank when unnamed. */
+  from: string | null;
+  /** Every filter the answer applies, in plain words, including dates. */
+  filters: string[];
+  /** How the measure is broken down, e.g. "by month". */
+  breakdown: string | null;
+  /** Assumptions the model made, in plain words. */
+  assumptions: string[];
+}
+
+/**
+ * A dashboard description (com.example.dynamicmeta.dashboard.DashboardSpec).
+ * The interpretation comes first and is optional: specs from before it, or
+ * answers that omitted it, arrive with no interpretation.
+ */
 export interface DashboardSpec {
+  interpretation?: DashboardInterpretation | null;
   title: string;
   widgets: DashboardWidget[];
 }

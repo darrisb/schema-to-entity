@@ -178,6 +178,56 @@ class DashboardPromptTests {
     }
 
     @Test
+    void systemTextCarriesTheInterpretationFirstInTheFormat() {
+        String system = prompt.systemText();
+
+        // The format shows the interpretation block before the widget list,
+        // naming every field, and the rule tells the model to fill it first.
+        assertThat(system)
+                .contains("\"interpretation\": {")
+                .contains("\"restated\"")
+                .contains("\"measure\"")
+                .contains("\"from\"")
+                .contains("\"breakdown\"")
+                .contains("\"assumptions\"");
+        assertThat(system.indexOf("\"interpretation\""))
+                .isLessThan(system.indexOf("\"widgets\""));
+        assertThat(system)
+                .contains("Fill interpretation BEFORE widgets: restate the question in one "
+                        + "plain sentence, name the measure (function and column), the "
+                        + "starting entity, every filter (including dates) and the breakdown, "
+                        + "and list assumptions you made. Then build widgets that match it "
+                        + "exactly.");
+    }
+
+    @Test
+    void systemTextCarriesTheSpokenQuestionRules() {
+        String system = prompt.systemText();
+
+        assertThat(system)
+                .contains("Questions may be spoken: ignore filler words and politeness. "
+                        + "Turn relative dates (this year, last quarter, past 90 days, since "
+                        + "January, year to date) into exact date filters using today's date. "
+                        + "When one question asks for several things, make one widget per "
+                        + "thing. Use 1 to 4 widgets unless the user asks for more; do not "
+                        + "add tables the user did not ask for. Start from the table that "
+                        + "holds the measure (for amounts per customer, start from the "
+                        + "invoices or orders table and filter or group through the customer "
+                        + "link).");
+    }
+
+    @Test
+    void followUpRequiresAnUpdatedInterpretation() {
+        String system = prompt.followUpSystemText("{\"title\":\"Old\",\"widgets\":[]}");
+
+        assertThat(system)
+                .contains("This is a follow-up. Return the complete updated spec: keep "
+                        + "widgets the user did not ask to change, with the same ids. Update "
+                        + "the interpretation with the spec, restating what the whole updated "
+                        + "dashboard answers.");
+    }
+
+    @Test
     void noPreviousSpecKeepsThePlainNewQuestionMessages() {
         List<LlmChatClient.Message> messages = prompt.messages("revenue by month", null);
 

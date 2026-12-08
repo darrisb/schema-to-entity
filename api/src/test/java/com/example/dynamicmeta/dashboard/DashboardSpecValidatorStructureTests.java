@@ -4,6 +4,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -482,5 +484,125 @@ class DashboardSpecValidatorStructureTests {
         assertThat(result.errors()).singleElement().asString()
                 .startsWith("w1: filter 'eq.order_id->status->extra'"
                         + " must be operator.column or operator.fk_column->target_column");
+    }
+
+    /** A complete, valid interpretation naming the entity of the widgets below. */
+    private static DashboardInterpretation interpretation() {
+        return new DashboardInterpretation(
+                "Paid revenue per month since January 2026",
+                "sum of amount",
+                ENTITY,
+                List.of("status is paid", "created on or after 2026-01-01"),
+                "by month",
+                List.of("revenue means paid invoices"));
+    }
+
+    @Test
+    void specWithInterpretationIsValid() {
+        DashboardSpec spec = new DashboardSpec(interpretation(), "Revenue overview",
+                List.of(kpi("w1", "Total")));
+
+        DashboardValidationResult result = DashboardSpecValidator.validateStructure(spec);
+
+        assertThat(result.isValid()).isTrue();
+    }
+
+    @Test
+    void interpretationIsReadFromJsonAndNullListsBecomeEmpty() throws Exception {
+        String json = """
+                {"interpretation": {"restated": "Paid revenue per month",
+                   "measure": "sum of amount", "from": "billing:invoices",
+                   "breakdown": "by month"},
+                 "title": "Revenue overview", "widgets": []}""";
+
+        DashboardSpec spec = new ObjectMapper().readValue(json, DashboardSpec.class);
+
+        assertThat(spec.interpretation().restated()).isEqualTo("Paid revenue per month");
+        assertThat(spec.interpretation().measure()).isEqualTo("sum of amount");
+        assertThat(spec.interpretation().from()).isEqualTo("billing:invoices");
+        assertThat(spec.interpretation().breakdown()).isEqualTo("by month");
+        assertThat(spec.interpretation().filters()).isEmpty();
+        assertThat(spec.interpretation().assumptions()).isEmpty();
+    }
+
+    @Test
+    void specWithoutInterpretationStillValidates() throws Exception {
+        // A spec written before the interpretation, or one that simply omits
+        // it, reads with a null interpretation and validates unchanged.
+        String json = """
+                {"title": "Revenue overview", "widgets": [
+                  {"id": "w1", "type": "kpi", "title": "Total",
+                   "entity": "billing:invoices", "metrics": ["sum:amount"],
+                   "y": ["sum_amount"]}]}""";
+
+        DashboardSpec spec = new ObjectMapper().readValue(json, DashboardSpec.class);
+
+        assertThat(spec.interpretation()).isNull();
+        assertThat(DashboardSpecValidator.validateStructure(spec).isValid()).isTrue();
+        assertThat(DashboardSpecValidator.validateStructure(
+                new DashboardSpec("Revenue overview", List.of(kpi("w1", "Total"))))
+                .isValid()).isTrue();
+    }
+
+    @Test
+    void interpretationWithoutRestatedIsReported() {
+        for (String restated : List.of("", "   ")) {
+            DashboardInterpretation bare = new DashboardInterpretation(restated,
+                    "sum of amount", ENTITY, List.of(), null, List.of());
+
+            assertThat(DashboardSpecValidator.validateStructure(
+                    new DashboardSpec(bare, "Overview", List.of(kpi("w1", "Total"))))
+                    .errors()).containsExactly("interpretation: restated is required");
+        }
+        DashboardInterpretation none = new DashboardInterpretation(null, null, null,
+                null, null, null);
+
+        assertThat(DashboardSpecValidator.validateStructure(
+                new DashboardSpec(none, "Overview", List.of(kpi("w1", "Total"))))
+                .errors()).containsExactly("interpretation: restated is required");
+    }
+
+    @Test
+    void overLongInterpretationTextsAreReported() {
+        DashboardInterpretation crowded = new DashboardInterpretation(
+                "r".repeat(201), "m".repeat(201), "f".repeat(201), List.of("a".repeat(201)),
+                "b".repeat(201), List.of("s".repeat(201)));
+
+        DashboardValidationResult result = DashboardSpecValidator.validateStructure(
+                new DashboardSpec(crowded, "Overview", List.of(kpi("w1", "Total"))));
+
+        assertThat(result.errors()).containsExactlyInAnyOrder(
+                "interpretation: restated must be at most 200 characters, found 201",
+                "interpretation: measure must be at most 200 characters, found 201",
+                "interpretation: from must be at most 200 characters, found 201",
+                "interpretation: filter must be at most 200 characters, found 201",
+                "interpretation: breakdown must be at most 200 characters, found 201",
+                "interpretation: assumption must be at most 200 characters, found 201");
+    }
+
+    @Test
+    void exactlyTwoHundredCharacterInterpretationTextsAreAccepted() {
+        DashboardInterpretation full = new DashboardInterpretation("r".repeat(200),
+                "m".repeat(200), ENTITY, List.of("a".repeat(200)), "b".repeat(200),
+                List.of("s".repeat(200)));
+
+        assertThat(DashboardSpecValidator.validateStructure(
+                new DashboardSpec(full, "Overview", List.of(kpi("w1", "Total"))))
+                .isValid()).isTrue();
+    }
+
+    @Test
+    void tooManyInterpretationFiltersOrAssumptionsAreReported() {
+        DashboardInterpretation crowded = new DashboardInterpretation("Paid revenue by month",
+                null, null,
+                List.of("f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"),
+                null, List.of("a1", "a2", "a3", "a4", "a5", "a6"));
+
+        DashboardValidationResult result = DashboardSpecValidator.validateStructure(
+                new DashboardSpec(crowded, "Overview", List.of(kpi("w1", "Total"))));
+
+        assertThat(result.errors()).containsExactlyInAnyOrder(
+                "interpretation: at most 8 filters are allowed, found 9",
+                "interpretation: at most 5 assumptions are allowed, found 6");
     }
 }

@@ -13,17 +13,27 @@ import com.example.dynamicmeta.llm.SchemaSummary;
  * schema summary of every configured source; the user message is the
  * question itself. For a follow-up the system message additionally carries
  * the previous spec as JSON and the rule to return the complete updated
- * spec. The LLM never receives anything else and answers with one JSON
+ * spec, including an updated interpretation. The LLM never receives anything
+ * else and answers with one JSON
  * object, which {@link DashboardGenerator} validates.
  */
 public final class DashboardPrompt {
 
     /**
      * The dashboard spec format (version 1) the answer must follow, exactly
-     * as the product defines it: one example widget with every field.
+     * as the product defines it: the interpretation the model fills in
+     * before any widget, then one example widget with every field.
      */
     static final String SPEC_FORMAT = """
             {
+              "interpretation": {
+                "restated": "Paid revenue per month since January 2026",
+                "measure": "sum of amount",
+                "from": "billing:invoices",
+                "filters": ["status is paid", "created on or after 2026-01-01"],
+                "breakdown": "by month",
+                "assumptions": ["revenue means paid invoices"]
+              },
               "title": "Revenue overview",
               "widgets": [
                 { "id": "w1", "type": "kpi" | "bar-chart" | "line-chart" | "table", "title": "Revenue by month",
@@ -42,6 +52,18 @@ public final class DashboardPrompt {
             }""";
 
     private static final String RULES = """
+            Fill interpretation BEFORE widgets: restate the question in one plain \
+            sentence, name the measure (function and column), the starting entity, \
+            every filter (including dates) and the breakdown, and list assumptions \
+            you made. Then build widgets that match it exactly.
+            Questions may be spoken: ignore filler words and politeness. Turn \
+            relative dates (this year, last quarter, past 90 days, since January, \
+            year to date) into exact date filters using today's date. When one \
+            question asks for several things, make one widget per thing. Use 1 to \
+            4 widgets unless the user asks for more; do not add tables the user \
+            did not ask for. Start from the table that holds the measure (for \
+            amounts per customer, start from the invoices or orders table and \
+            filter or group through the customer link).
             Output names follow the aggregate endpoint: a bucket group is \
             column_bucket (created_at_month), a metric is function_column \
             (sum_amount), plain count is count.
@@ -70,12 +92,15 @@ public final class DashboardPrompt {
 
     /**
      * The rule sent with a follow-up: the answer is the whole updated
-     * dashboard, and unchanged widgets keep their ids so callers can map
-     * the new spec back onto what they already show.
+     * dashboard with an updated interpretation, and unchanged widgets keep
+     * their ids so callers can map the new spec back onto what they already
+     * show.
      */
     static final String FOLLOW_UP_RULE = """
             This is a follow-up. Return the complete updated spec: keep widgets \
-            the user did not ask to change, with the same ids.""";
+            the user did not ask to change, with the same ids. Update the \
+            interpretation with the spec, restating what the whole updated \
+            dashboard answers.""";
 
     private final SchemaSummary summary;
     private final Clock clock;
