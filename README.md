@@ -3,6 +3,8 @@
 This project contains a complete schema-to-entity transformation system with an admin
 console, API, and database components.
 
+![Project preview](system.png)
+
 ## Project Structure
 
 - `console/` - Admin console (plain TypeScript + Vite; built inside the API image and served at `/console/`)
