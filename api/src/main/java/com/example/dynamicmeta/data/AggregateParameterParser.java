@@ -105,7 +105,7 @@ public final class AggregateParameterParser {
         }
         String path = key.substring(dot + 1);
         String[] parts = path.split(RELATION_ARROW, -1);
-        if (parts.length > 3) {
+        if (parts.length > 4) {
             throw new IllegalArgumentException("A link chain may have at most 3 links");
         }
         if (parts.length < 2 || List.of(parts).stream().anyMatch(part -> part.isEmpty()
@@ -183,7 +183,7 @@ public final class AggregateParameterParser {
      */
     private static AggregateSpec.Group parseRelatedGroup(EntityModel entity, String token) {
         String[] parts = token.split(RELATION_ARROW, -1);
-        if (parts.length > 3) {
+        if (parts.length > 4) {
             throw new IllegalArgumentException("A link chain may have at most 3 links");
         }
         String last = parts[parts.length - 1];

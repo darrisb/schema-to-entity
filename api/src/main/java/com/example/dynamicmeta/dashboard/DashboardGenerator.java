@@ -195,6 +195,7 @@ public class DashboardGenerator {
             return new Attempt(null, List.of("the reply was not a valid dashboard spec: "
                     + trimmed(e.getOriginalMessage())), List.of());
         }
+        spec = DashboardSpecRepair.repair(spec);
         DashboardValidationResult validation = validator.validate(spec);
         return new Attempt(validation.isValid() ? spec : null, validation.errors(),
                 validation.missingLinks());
@@ -223,6 +224,9 @@ public class DashboardGenerator {
                 ? text.substring(0, MAX_REPLY_ERROR_LENGTH) + "…" : text;
     }
 
+    /** The wording every missing-link error carries (see RelatedGroupResolver). */
+    private static final String MISSING_LINK_MARKER = "has no declared or confirmed relationship";
+
     /** One answer's outcome: a spec only when it parsed and validated clean. */
     private record Attempt(DashboardSpec spec, List<String> errors, List<String> missingLinks) {
 
@@ -236,7 +240,10 @@ public class DashboardGenerator {
         }
 
         boolean onlyMissingLinks() {
-            return !missingLinks.isEmpty() && errors.size() == missingLinks.size();
+            // Two widgets may miss the same link (one id, two errors), so
+            // count the errors rather than the de-duplicated ids.
+            return !missingLinks.isEmpty() && errors.stream()
+                    .allMatch(error -> error.contains(MISSING_LINK_MARKER));
         }
     }
 

@@ -62,11 +62,11 @@ public final class DashboardSpecValidator {
      * reserved parameter such as limit, group or fields in through filters.
      * A key may also name a column reached through a link chain,
      * {@code operator.fk_column->intermediate_column->target_column}, with
-     * up to two arrows and no part carrying a dot or whitespace.
+     * up to three arrows and no part carrying a dot or whitespace.
      */
     private static final Pattern FILTER_KEY_PATTERN =
             Pattern.compile("(eq|neq|gt|gte|lt|lte|contains|isnull)\\.[^.\\s>]+"
-                    + "(?:->[^.\\s>]+){0,2}");
+                    + "(?:->[^.\\s>]+){0,3}");
     private static final int MAX_METRIC_OUTPUTS = 5;
     private static final int MAX_FIELDS = 12;
     private static final int MAX_LIMIT = 100;
@@ -478,8 +478,9 @@ public final class DashboardSpecValidator {
      * Resolves the interpretation's starting entity against the cached schema
      * the same way a widget resolves its own: a {@code from} that is not a
      * {@code source:entity} the data API knows is reported as
-     * {@code interpretation: unknown entity <from>}. An absent or blank
-     * {@code from} names no entity and passes.
+     * {@code interpretation: unknown entity <from>}. Only the leading token
+     * is resolved, so descriptive text after the entity is ignored. An absent
+     * or blank {@code from} names no entity and passes.
      */
     private void validateInterpretationEntity(DashboardInterpretation interpretation,
                                               List<String> errors) {
@@ -487,7 +488,10 @@ public final class DashboardSpecValidator {
                 || interpretation.from().isBlank()) {
             return;
         }
-        String from = interpretation.from();
+        // Models sometimes follow the entity with prose ("sales:order_items
+        // line totals, grouped by ..."); only the leading source:entity token
+        // names the entity, so that is what is resolved and reported.
+        String from = interpretation.from().strip().split("[\\s,;(]", 2)[0];
         int colon = from.indexOf(':');
         if (colon <= 0) {
             errors.add("interpretation: unknown entity " + from);

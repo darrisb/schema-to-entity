@@ -26,6 +26,11 @@ class FailureReasonTests {
 
     @Test
     void unknownErrorsUseTheFallback() {
+        assertThat(FailureReason.from(List.of(
+                "w2: Unknown column 'line_total' for entity 'orders'")))
+                .isEqualTo("The question needs a column this data does not have.");
+        assertThat(FailureReason.from(List.of("w1: orders has no column 'regoin'")))
+                .isEqualTo("The question needs a column this data does not have.");
         assertThat(FailureReason.from(List.of("something else went wrong")))
                 .isEqualTo("I could not turn that question into a valid dashboard.");
     }
