@@ -127,7 +127,10 @@ class DashboardPromptTests {
                         + " order_items.")
                 .contains("The same chain works in filters, for example "
                         + "eq.order_id->customer_id->region: West. Follow links only as listed "
-                        + "in the schema summary for each table.");
+                        + "in the schema summary for each table.")
+                .contains("Proposed links are marked as needing confirmation: use a proposed "
+                        + "link only when the question cannot be answered without it; the user "
+                        + "will be asked to confirm it.");
     }
 
     @Test

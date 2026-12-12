@@ -92,7 +92,9 @@ public final class DashboardPrompt {
             order_id->customer_id->region; this follows order_items -> orders -> \
             customers. The same chain works in filters, for example \
             eq.order_id->customer_id->region: West. Follow links only as listed in \
-            the schema summary for each table.
+            the schema summary for each table. Proposed links are marked as \
+            needing confirmation: use a proposed link only when the question \
+            cannot be answered without it; the user will be asked to confirm it.
             Money amounts often live on a child table (order line totals on \
             order_items); sum them there and group by the parent's date with \
             fk->date:month.""";
@@ -159,6 +161,6 @@ public final class DashboardPrompt {
                 + RULES + "\n"
                 + "Today is " + LocalDate.now(clock) + ".\n"
                 + "Schema summary of every configured source:\n"
-                + summary.text(summary.summarize(null, false));
+                + summary.dashboardText(null, false);
     }
 }
