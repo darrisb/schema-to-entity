@@ -101,7 +101,8 @@ public class DashboardSummarizer {
             String text = replies.get(widget.id());
             if (text == null || text.isBlank()) {
                 text = null;
-            } else if (!SummaryNumberCheck.allNumbersBacked(text, widgetFacts)) {
+            } else if (!SummaryNumberCheck.allNumbersBacked(text, widgetFacts,
+                    questionContext(spec, widget))) {
                 text = null;
                 dropped++;
             }
@@ -110,6 +111,30 @@ public class DashboardSummarizer {
         log.info("Dashboard summary: widgets {}, summaries dropped {}",
                 spec.widgets().size(), dropped);
         return new SummaryResult(new SummaryResponse(summaries), List.of());
+    }
+
+    /**
+     * Text the question itself fixed for one widget: the dashboard and widget
+     * titles and description, the widget's filter values and the
+     * interpretation. Years and days written there ("2025", "2025-01-01") may
+     * appear in a summary without being query results.
+     */
+    static List<String> questionContext(DashboardSpec spec, DashboardWidget widget) {
+        List<String> context = new java.util.ArrayList<>();
+        context.add(spec.title());
+        context.add(widget.title());
+        context.add(widget.description());
+        context.addAll(widget.filters().values());
+        DashboardInterpretation interpretation = spec.interpretation();
+        if (interpretation != null) {
+            context.add(interpretation.restated());
+            context.add(interpretation.measure());
+            context.add(interpretation.breakdown());
+            context.addAll(interpretation.filters());
+            context.addAll(interpretation.assumptions());
+        }
+        context.removeIf(Objects::isNull);
+        return context;
     }
 
     /** Runs every widget's own query and computes its facts, in spec order. */

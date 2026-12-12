@@ -113,6 +113,33 @@ class SummaryNumberCheckTests {
     }
 
     @Test
+    void roundingToTheWrittenPrecisionIsBacked() {
+        List<Fact> facts = List.of(fact("sum_amount_total", null, "18368749.06"),
+                fact("sum_amount_highest", "Dec 2025", "1987654.32"),
+                fact("sum_amount_change_pct", null, "12.4"));
+        // two significant digits is more than 1% away but is honest rounding
+        assertThat(SummaryNumberCheck.unbackedNumbers(
+                "Gross sales were $18M, peaking near $2.0M; growth was 12%.", facts)).isEmpty();
+        // a rounding that the fact does not round to is still rejected
+        assertThat(SummaryNumberCheck.unbackedNumbers("Gross sales were $19M.", facts))
+                .containsExactly("19");
+        assertThat(SummaryNumberCheck.unbackedNumbers("Growth was 13%.", facts))
+                .containsExactly("13");
+    }
+
+    @Test
+    void yearsFromTheQuestionContextAreBacked() {
+        List<Fact> total = List.of(fact("sum_line_total", null, "18368749.06"));
+        List<String> context = List.of("Gross sales by month, 2025", "2025-01-01", "2026-01-01");
+        assertThat(SummaryNumberCheck.unbackedNumbers(
+                "Gross sales in 2025 reached $18.4M.", total, context)).isEmpty();
+        assertThat(SummaryNumberCheck.unbackedNumbers(
+                "Gross sales in 2025 reached $18.4M.", total)).containsExactly("2025");
+        assertThat(SummaryNumberCheck.unbackedNumbers(
+                "Gross sales in 2019 reached $18.4M.", total, context)).containsExactly("2019");
+    }
+
+    @Test
     void zeroNeedsAZeroFact() {
         List<Fact> facts = List.of(fact("count_total", null, "0"));
         assertThat(SummaryNumberCheck.unbackedNumbers("There were 0 sales.", facts)).isEmpty();
