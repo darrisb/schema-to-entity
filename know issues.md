@@ -336,23 +336,14 @@ otherwise trusted** LLM server; the demo defaults to `http://localhost:8080/v1`
    …) attached to entities and columns, which the LLM picks from instead of composing
    its own group/metric pairs — is how this will be addressed.
 
-### 17. Related filters and groups follow one link only
+### 17. Related filters and groups have bounded chain limits
 
-**Impact:** A related group (`fk_column->target_column`) and a related filter
-(`operator.fk_column->target_column`) resolve exactly **one** relationship out of the
-queried entity. There is no multi-hop path: `invoices` cannot be grouped or filtered by
-anything on `operations.employees`, because reaching an employee takes two links
-(`invoices.customer_id -> sales.customers.sales_rep_id -> operations.employees`) and each
-key is allowed at most one `->` — both parsers reject a second arrow ("at most one '->' is
-allowed"). The same single-link rule applies to row-query `expand`.
-
-**Workaround:** when a direct column pair exists, assert it as a manual relationship on the
-Links screen so one hop becomes usable; otherwise compose the path as two reads — query the
-intermediate table for the ids it matches, then filter the base query on its own link column.
-
-**Status:** Open by design. Validating, joining and cross-database-merging one declared or
-confirmed link is simple and bounded; arbitrary join paths would need a query planner and a
-cost guard that a read-only API should not grow here.
+Related groups and filters now follow up to **three declared or confirmed links**. Same-source
+chains use chained `LEFT JOIN`s. Cross-source chains use one key lookup per link, with a
+**5,000-key cap per lookup**. Cross-source chains still refuse `avg` and date buckets, and
+cross-source group merges cannot exceed the bounded lookup limits. These are intentional
+read-only cost guards; narrow the query or keep the chain within one source when a limit is
+reached. Row-query `expand` remains a separate one-link feature.
 
 ### 18. Group output names keep the database's spelling, so upper-case databases can render an empty chart
 

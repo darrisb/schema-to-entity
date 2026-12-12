@@ -822,6 +822,31 @@ A spec from before the interpretation, or an answer that omitted it, simply carr
 | **422** Unprocessable Entity | No valid spec after two LLM answers; `errors` lists the last validation failures, `attempts` is 2 and `spec` is null. |
 | **502** Bad Gateway | The chat request to the LLM server itself failed; the message names the status and a trimmed body with the API key redacted. |
 
+When validation needs a relationship that is not declared or confirmed, generation
+returns `422` with `errors`, `attempts`, a plain-language `reason`, and `missingLinks`:
+
+```json
+{
+  "errors": ["..."],
+  "attempts": 1,
+  "reason": "I need to know how customer_id connects to another table to answer this.",
+  "missingLinks": [
+    {
+      "column": "sales:orders.customer_id",
+      "label": "Customer",
+      "candidates": [
+        { "id": "sales:orders.customer_id->sales:customers.id",
+          "to": "sales:customers.id", "status": "proposed", "confidence": 0.96 }
+      ]
+    }
+  ]
+}
+```
+
+`missingLinks` is present only when the failed spec needs an unresolved link. The
+caller, not the LLM, must confirm one of the proposed relationships (or create the
+right manual link) and retry the question.
+
 #### `POST /api/dashboards/summary` — checked summaries for a spec
 
 ```bash
@@ -895,9 +920,9 @@ The server validates the spec with the same validator, runs every widget query i
 | `title` (widget) | Widget title, required, at most 120 characters. |
 | `description` | Optional. One or two sentences of plain text, at most 300 characters: what the widget measures and which rows are included or excluded ("Paid invoices only, cancelled orders excluded"). The prompt asks the LLM for it and forbids numbers in it; the console shows it under the card title. |
 | `entity` | `source:entity`, resolved against the cached schema of the named source. |
-| `groupBy` | Aggregate groups, exactly as the aggregate endpoint's `group` parameter accepts; empty for kpi totals and tables. A bucket group `column:month` buckets a date or timestamp column (buckets: `day`, `month`, `quarter`, `year`) — see "Date grouping" below. A related group `fk_column->target_column[:bucket]` groups by a column of a linked table and outputs `fk_column_target_column[_bucket]` (`department_id->name` → `department_id_name`) — see "Related groups" below. |
+| `groupBy` | Aggregate groups, exactly as the aggregate endpoint's `group` parameter accepts; empty for kpi totals and tables. A bucket group `column:month` buckets a date or timestamp column (buckets: `day`, `month`, `quarter`, `year`) — see "Date grouping" below. A related group may follow up to three links, `fk_column->...->target_column[:bucket]`, and outputs all parts joined by `_` (`department_id->name` → `department_id_name`) — see "Related groups" below. |
 | `metrics` | Aggregate metrics (`count`, `count:column`, `sum:column`, `avg:column`, `min:column`, `max:column`), exactly as the endpoint's `metric` parameter accepts; empty for tables. |
-| `filters` | At most 10 filters, the same `prefix.column` keys and value conversion the aggregate endpoint accepts. Kpis and charts may also use a **related filter** `operator.fk_column->target_column` (`neq.order_id->status`), resolved exactly as the endpoint resolves it — see "Related filters" below; a table widget refuses one. |
+| `filters` | At most 10 filters, the same `prefix.column` keys and value conversion the aggregate endpoint accepts. Kpis and charts may also use a **related filter** with up to three links, `operator.fk_column->...->target_column` (`neq.order_id->status`), resolved exactly as the endpoint resolves it — see "Related filters" below; a table widget refuses one. |
 | `fields` | Tables only: 1–12 columns to show. |
 | `sort` | Optional. For aggregate widgets an output name of the query (`created_at_month`, `sum_amount`); for tables a column name, with a leading `-` for descending. |
 | `limit` | Optional, between 1 and 100; the endpoint's own `max-page-size` still applies. |
@@ -905,7 +930,7 @@ The server validates the spec with the same validator, runs every widget query i
 | `y` | Chart and kpi output names of metrics — a metric is `function_column` (`sum_amount`), plain `count` is `count`. A kpi needs exactly one `y`, a bar-chart exactly one, a line-chart between 1 and 5. |
 | `format` | Display hint only: `number`, `currency` or `percent`. |
 
-Output names follow the aggregate endpoint, so a widget's `x`/`y` are the column names the query's rows actually carry: a kpi with `metrics: ["sum:amount"]` shows `y: ["sum_amount"]`, and a chart grouping by `department_id->name` shows `x: "department_id_name"`.
+Output names follow the aggregate endpoint, so a widget's `x`/`y` are the column names the query's rows actually carry: a kpi with `metrics: ["sum:amount"]` shows `y: ["sum_amount"]`, and a chart grouping by `order_id->customer_id->region` shows `x: "order_id_customer_id_region"`.
 
 #### Interpretation
 
@@ -929,8 +954,8 @@ Generation sends the LLM two chat messages: a system message carrying the spec f
 - **Fill the interpretation before the widgets** — restate the question, name the measure, starting entity, every filter (dates included) and the breakdown, list assumptions — then build widgets that match it exactly.
 - **Questions may be spoken**: ignore filler words and politeness, and turn relative dates ("this year", "last quarter", "past 90 days", "since January", "year to date") into exact date filters using today's date. This is what lets the voice console send a spoken question verbatim and still get dated widgets.
 - One widget per thing asked, **1 to 4 widgets** unless the user asks for more, and no tables the user did not ask for.
-- Start from the table that holds the measure (for amounts per customer, the invoices or orders table), filtering or grouping through the customer link; money often lives on a child table, so sum it there and group by the parent's date with `fk->date:month`.
-- Prefer line-chart for values over time, bar-chart for categories, kpi for single totals, table for lists; use date buckets (`column:month`) for time questions; related groups `fk_column->target_column` and related filters `operator.fk_column->target_column` to show names instead of ids and to filter through a link.
+- Start from the table that holds the measure (for amounts per customer, the invoices or orders table), filtering or grouping through the customer link; money often lives on a child table, so sum it there and group by the parent's date with `fk->date:month` or follow a confirmed chain when the answer needs a second related table.
+- Prefer line-chart for values over time, bar-chart for categories, kpi for single totals, table for lists; use date buckets (`column:month`) for time questions; related groups `fk_column->...->target_column` and related filters `operator.fk_column->...->target_column` to show names instead of ids and to filter through a link.
 - Output names follow the aggregate endpoint; return only one JSON object, no prose, no code fences; use only entities, columns and relationships listed in the summary; never invent numbers; widget descriptions carry no numbers.
 
 ### Configuration
@@ -1048,15 +1073,14 @@ GET /api/data/billing/invoices/aggregate?group=created_at:month&metric=sum:amoun
 ### Related groups
 
 An aggregate group may also read a **column of a linked table**, written
-`group=fk_column->target_column` — expenses grouped by the department's name instead of a
-department id, order items grouped by their order's date. The link column `fk_column` is
-resolved against the queried entity like any group; the `target_column` is resolved against
-the **target table's** cached schema, case-insensitively, so hidden target columns are
-invisible here as everywhere else. A date bucket attaches to the whole token —
-`group=order_id->order_date:month` — and buckets the target column; the link column itself
-cannot carry a bucket, and at most one `->` is allowed per token. In a request URL the `>`
-should be percent-encoded (`department_id-%3Ename`); browser clients such as
-`URLSearchParams` encode it automatically.
+`group=fk_column->target_column`. A chain may follow up to three links:
+`group=order_id->customer_id->region` follows `order_items.order_id` to `sales:orders`,
+then `orders.customer_id` to `sales:customers`, and returns `customers.region`. A date
+bucket attaches to the final target (`group=order_id->order_date:month`); link columns
+cannot carry a bucket. Every link in the chain is resolved by
+`RelationshipExpander.resolve` and must be declared or confirmed. In a request URL the
+`>` should be percent-encoded; browser clients such as `URLSearchParams` encode it
+automatically.
 
 Only established links can carry a group: a **declared foreign key** or a **confirmed**
 relationship (accepted on the Relationships screen or asserted on the Links screen) — the
@@ -1065,13 +1089,11 @@ is refused with a message pointing at the Relationships screen. Related groups n
 `graph-enabled: true`; without the graph the request fails ("grouping by a related table
 needs graph-enabled: true").
 
-A related group's **output name** is `fk_column + '_' + target_column`, plus a final
-`_bucket` when bucketed — the link column keeps the entity's discovered spelling, the target
-column and bucket are lower-cased: `department_id->name` returns `department_id_name`,
-`order_id->order_date:month` returns `order_id_order_date_month`. That name is what the
-`groups` metadata, the rows, `sort` and a dashboard widget's `x` use, and a bucket value is
-the first day of its period exactly as for a plain bucket. The demo's 2025 approved expenses
-by department name (compare `db/seed/answer-key.md`):
+A related group's **output name** joins every chain part with `_`, plus a final `_bucket`
+when bucketed — for example, `order_id->customer_id->region` returns
+`order_id_customer_id_region`, and `order_id->order_date:month` returns
+`order_id_order_date_month`. That name is what the `groups` metadata, rows, `sort` and a
+dashboard widget's `x` use.
 
 ```http
 GET /api/data/operations/expenses/aggregate?group=department_id-%3Ename&metric=sum:amount&eq.status=approved&gte.expense_date=2025-01-01&lt.expense_date=2026-01-01
@@ -1089,23 +1111,20 @@ GET /api/data/operations/expenses/aggregate?group=department_id-%3Ename&metric=s
 }
 ```
 
-**Same source: one SQL LEFT JOIN.** When the target table lives in the same source, the
-query stays a single statement: the base table is aliased, one `LEFT JOIN` is added per
-distinct link column against the linked table's key, and the group selects the joined column
-(or its SQL bucket expression) as its output name. As with any left join, rows whose link
-matches nothing — a null key or a missing target row — land together in one null group.
+**Same source: chained SQL LEFT JOINs.** When every link in the chain stays in the base
+source, the query remains one statement with one `LEFT JOIN` per link and selects the final
+target column (or its SQL bucket expression). Rows whose link matches nothing land together
+in one null group.
 
-**Cross source: a two-step read.** SQL cannot join across databases, so a group whose target
+**Cross source: a multi-step read.** SQL cannot join across databases, so a group whose target
 lives in another source runs in two steps with the merge in Java:
 
-1. the base database runs the same aggregate with the cross-source group rewritten to a
-   plain group on its **link column** (plain and same-source joined groups ride along
-   unchanged); the requested `limit` cannot apply before the merge, so step 1 runs
-   uncapped;
-2. the target column is looked up in the target source for the distinct non-null link
-   values, 500 keys per `IN` statement; a bucketed group truncates each looked-up date to
-   the first day of its bucket in Java, so the merge groups exactly what a SQL bucket
-   would have.
+1. the base database groups by the **first link column**; the requested `limit` cannot
+   apply before the merge, so this step runs uncapped;
+2. each remaining link is resolved with a key lookup in that link's own source, carrying
+   the values forward to the next table. Each lookup is capped at **5,000 keys**;
+3. `CrossSourceGroupMerger` replaces the chain's keys with the final target value and
+   merges the groups.
 
 `CrossSourceGroupMerger` then replaces each link value with its target value (unmatched keys
 become the null group), merges rows whose groups are now equal — `count` and `sum` add,
@@ -1115,30 +1134,21 @@ recombining per-database parts:
 
 - `avg` is refused, because an average cannot be rebuilt from partial averages: "avg cannot
   be combined across databases; use sum and count".
-- more than **5,000** step-1 base groups are refused before anything crosses databases
-  ("too many groups to combine across databases; add a filter") — the cap counts distinct
-  link values, not merged rows, so a high-cardinality link column that would merge into few
-  final groups can still hit it; filter the base query instead.
+- more than **5,000** distinct keys at any cross-source lookup are refused before that
+  lookup runs — the cap counts link values, not merged rows, so a high-cardinality chain can
+  still hit it; filter the query instead.
 
-Those are the only two cross-source restrictions. A date **bucket** is not one of them: a
-bucketed cross-source group is accepted and bucketed in step 2 (step 1 groups on the raw link
-column, because the bucket belongs to a column the base database cannot see), so
-`group=order_id->order_date:month` groups the same rows whether or not the link crosses a
-database.
+Cross-source chains support `count`, `sum`, `min` and `max`; date buckets are refused for
+cross-source chains. Same-source chains have neither restriction.
 
 ### Related filters
 
 An aggregate **filter** may name a column of a linked table, written
-`operator.fk_column->target_column` — `neq.order_id->status=cancelled`,
-`gte.order_id->order_date=2025-01-01`, `eq.customer_id->region=West`. The link column
-`fk_column` is resolved against the queried entity like any filter column; the
-`target_column` is resolved against the **target table's** cached schema, case-insensitively,
-so hidden target columns are invisible here as everywhere else. The key carries no bucket or
-second arrow (at most one `->` per key), the same eight operators are accepted, and the value
-is converted with the **target column's** type by exactly the normal rules, failure messages
-naming the related key. Related filters count toward the same 10-filter limit as ordinary
-ones. In a request URL the `>` should be percent-encoded (`neq.order_id-%3Estatus`); browser
-clients such as `URLSearchParams` encode it automatically.
+`operator.fk_column->target_column`, and may follow the same up-to-three-link chain:
+`neq.order_id->status=cancelled`, `gte.order_id->order_date=2025-01-01`, or
+`eq.order_id->customer_id->region=West`. Every link must be declared or confirmed, and
+the final value is converted using the final target column's type. Related filters count
+toward the same 10-filter limit as ordinary ones.
 
 The link rules are the related group's: only a **declared or confirmed** relationship can be
 filtered through (`RelationshipExpander.resolve`, the same lookup as `expand`), a proposed one
@@ -1147,46 +1157,34 @@ is refused with a message pointing at the Relationships screen, and related filt
 needs graph-enabled: true").
 
 **Same source: a condition on the join.** A filter whose target lives in the same source runs
-inside the aggregate statement: the link column's `LEFT JOIN` is the group's when the column
-is both grouped and filtered, and its own otherwise (aliases `b` for the base table, `j1`,
-`j2`, … for joins). The condition reads the joined column through its alias with a bound
-value. Because the link is a left join, a related `neq` **also keeps rows whose link matches
+inside the aggregate statement: a chain adds one `LEFT JOIN` per link, and the condition reads
+the final joined column through its alias with a bound value (aliases `b` for the base table,
+`j1`, `j2`, … for joins). Because the link is a left join, a related `neq` **also keeps rows whose link matches
 nothing** — a null key or a missing target row has not been cancelled — while range filters
 drop them, as NULL fails every comparison.
 
-**Cross source: a key lookup first.** SQL cannot filter on another database, so a filter
-whose target lives in another source runs as a two-step read: one read-only
-`SELECT DISTINCT <target key>` on the target source with every filter on that link column
-ANDed together (several filters on one column share one lookup), then the base query narrows
-to the returned keys through an internal bound `IN` on the link column — keys the request
-could never send, bound in chunks of 500. A lookup that matched no keys answers with zero rows
-without touching the base table. Because the target rows are read directly rather than joined,
-a cross-source `neq` keeps its plain `<>` meaning: a base row with a null link (or one pointing
-at no target row) has no key in the list and drops.
+**Cross source: work backwards through key lookups.** SQL cannot filter on another database,
+so the API finds matching keys in the last table, maps them back through each preceding link
+in reverse order, and applies the resulting base foreign-key values through an internal bound
+`IN` filter. Each lookup is capped at **5,000 keys**. A lookup that matches no keys answers
+with zero rows without touching the base table.
 
-More than **5,000** matching target keys is refused before anything crosses databases
-("too many matching rows in <source>:<entity> to filter across databases; narrow the
-filter") — an `IN` list that size filters nothing worth the crossing. This cap is separate
-from the 5,000 base-group cap on cross-source related *groups*.
+More than **5,000** matching keys at any cross-source lookup is refused before that lookup
+runs ("too many matching rows ... to filter across databases; narrow the filter").
 
-Gross sales for 2025 by order month, cancelled orders excluded —
-`sales.order_items` links to `sales.orders` by a declared foreign key, and the group and all
-three filters follow that one link as a single join (the monthly totals are "Gross sales by
-month" in `db/seed/answer-key.md`, rows truncated):
+Gross sales for 2025 by customer region, cancelled orders excluded —
+`sales.order_items.order_id -> sales.orders.customer_id -> sales.customers.region` follows
+two declared links. The group and all three filters use the same chain:
 
 ```http
-GET /api/data/sales/order_items/aggregate?group=order_id-%3Eorder_date:month&metric=sum:line_total&neq.order_id-%3Estatus=cancelled&gte.order_id-%3Eorder_date=2025-01-01&lt.order_id-%3Eorder_date=2026-01-01
+GET /api/data/sales/order_items/aggregate?group=order_id-%3Ecustomer_id-%3Eregion&metric=sum:line_total&neq.order_id-%3Estatus=cancelled&gte.order_id-%3Eorder_date=2025-01-01&lt.order_id-%3Eorder_date=2026-01-01
 ```
 
 ```json
 {
-  "groups": ["order_id_order_date_month"],
+  "groups": ["order_id_customer_id_region"],
   "metrics": ["sum_line_total"],
-  "rows": [
-    { "order_id_order_date_month": "2025-01-01", "sum_line_total": 1014565.19 },
-    { "order_id_order_date_month": "2025-02-01", "sum_line_total": 1143626.66 },
-    { "order_id_order_date_month": "2025-03-01", "sum_line_total": 1273694.73 }
-  ]
+  "rows": [ ... ]
 }
 ```
 

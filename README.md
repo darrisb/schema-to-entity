@@ -20,7 +20,7 @@ app with six screens — Ask, Relationships, Links, Labels, Data and Drift — b
 the vendored `@visual-ui/*` Web Components. The Ask screen turns a natural-language
 question into a dashboard: the API asks a configured LLM for a validated dashboard
 spec, and every widget then runs its own query through the read-only data API. It
-has no authentication yet, like
+supports bounded multi-hop related groups and filters, and has no authentication yet, like
 the rest of the admin API, and must not be exposed beyond the local machine.
 See [`console/README.md`](console/README.md) for the screens, running, testing
 and how to upgrade the vendored UI library.
