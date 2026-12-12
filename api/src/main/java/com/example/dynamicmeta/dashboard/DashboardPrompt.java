@@ -67,6 +67,10 @@ public final class DashboardPrompt {
             Output names follow the aggregate endpoint: a bucket group is \
             column_bucket (created_at_month), a metric is function_column \
             (sum_amount), plain count is count.
+            Write metrics in the input form function:column (sum:line_total), \
+            and use the output name (sum_line_total) only in x, y and sort.
+            fields is only for table widgets; kpi, bar-chart and line-chart \
+            widgets never have fields.
             Return only one JSON object, no prose, no code fences.
             Use only entities, columns and relationships listed below.
             Never invent numbers.

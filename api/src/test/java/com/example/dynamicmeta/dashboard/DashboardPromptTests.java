@@ -91,6 +91,8 @@ class DashboardPromptTests {
                 .contains("Prefer line-chart for values over time, bar-chart for comparing "
                         + "categories, kpi for single totals, table for lists.")
                 .contains("Use date buckets (column:month) for time questions.")
+                .contains("Write metrics in the input form function:column (sum:line_total)")
+                .contains("fields is only for table widgets")
                 .contains("Today is 2026-12-04.")
                 .contains("billing:invoices (table")
                 .contains("columns: ");

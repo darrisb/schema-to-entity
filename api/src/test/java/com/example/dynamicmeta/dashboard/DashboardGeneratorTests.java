@@ -119,6 +119,22 @@ class DashboardGeneratorTests {
     }
 
     @Test
+    void outputNameMetricAndChartFieldsAreRepairedWithoutARetry() {
+        DashboardGenerator generator = generator(List.of("""
+                {"title":"Sales","widgets":[{"id":"w1","type":"bar-chart",
+                "title":"Total by status","entity":"orders:sales","groupBy":["status"],
+                "metrics":["sum_total"],"fields":["id","status"],
+                "x":"status","y":["sum_total"]}]}"""));
+
+        DashboardGenerator.DashboardResult result = generator.generate(QUESTION);
+
+        assertThat(result.errors()).isEmpty();
+        assertThat(result.attempts()).isEqualTo(1);
+        assertThat(result.spec().widgets().get(0).metrics()).containsExactly("sum:total");
+        assertThat(result.spec().widgets().get(0).fields()).isEmpty();
+    }
+
+    @Test
     void invalidAnswerIsCorrectedOnOneRetry() {
         DashboardGenerator generator = generator(List.of(
                 "{\"title\":\"\",\"widgets\":[]}", VALID_SPEC));
