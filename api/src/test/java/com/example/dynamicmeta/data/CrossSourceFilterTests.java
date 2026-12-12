@@ -46,6 +46,8 @@ class CrossSourceFilterTests {
     /** The cross-source proposals the test confirms before asking. */
     private static final String CUSTOMER_LINK =
             "billing:invoices.customer_id->crm:customers.id";
+    private static final String ORDER_CUSTOMER_LINK =
+            "billing:orders.customer_id->crm:customers.id";
     private static final ConnectionStringParser PARSER = new ConnectionStringParser();
     private static final ConnectionPolicy POLICY = new ConnectionPolicy(List.of(), true);
 
@@ -94,6 +96,7 @@ class CrossSourceFilterTests {
         // the name-matched customer link before any request runs.
         OverlayStore overlay = new OverlayStore(tempDir.resolve("overlay.json"));
         overlay.decide(CUSTOMER_LINK, "confirmed");
+        overlay.decide(ORDER_CUSTOMER_LINK, "confirmed");
         RelationshipExpander expander = new RelationshipExpander(
                 new SchemaGraphBuilder(registry, cache), overlay);
         service = new DataQueryService(registry, cache,
@@ -229,6 +232,41 @@ class CrossSourceFilterTests {
     }
 
     @Test
+    void crossSourceChainFilterMapsTerminalKeysBackToBase() throws Exception {
+        DataQueryService.AggregateResult result = service.aggregate("billing", "invoices",
+                parameters("metric", "sum:amount",
+                        "eq.order_id->customer_id->region", "west"));
+
+        // Orders 1, 2 and 3 belong to west customers; their invoice total is
+        // 10.00 + 20.00 + 30.00 + 7.00 + 4.00 = 71.00.
+        assertThat(result.rows()).singleElement().satisfies(row ->
+                assertThat(decimal(value(row, "sum_amount"))).isEqualByComparingTo("71.00"));
+    }
+
+    @Test
+    void chainFilterWithNoTerminalMatchesAnswersEmpty() throws Exception {
+        DataQueryService.AggregateResult result = service.aggregate("billing", "invoices",
+                parameters("group", "order_id->customer_id->region", "metric", "count",
+                        "eq.order_id->customer_id->region", "south"));
+
+        assertThat(result.groups()).containsExactly("ORDER_ID_customer_id_region");
+        assertThat(result.metrics()).containsExactly("count");
+        assertThat(result.rows()).isEmpty();
+    }
+
+    @Test
+    void chainFilterCombinesWithCrossSourceChainGroup() throws Exception {
+        DataQueryService.AggregateResult result = service.aggregate("billing", "invoices",
+                parameters("group", "order_id->customer_id->region", "metric", "count",
+                        "eq.order_id->customer_id->region", "west"));
+
+        assertThat(result.rows()).singleElement().satisfies(row -> {
+            assertThat(value(row, "ORDER_ID_customer_id_region")).isEqualTo("west");
+            assertThat(value(row, "count")).isEqualTo(5L);
+        });
+    }
+
+    @Test
     void moreMatchingKeysThanTheCapIsRefused() throws Exception {
         // Four north customers over a cap of three: the lookup reports the
         // target table and tells the caller to narrow the filter, and no
@@ -349,11 +387,11 @@ class CrossSourceFilterTests {
              Statement statement = connection.createStatement()) {
             statement.execute("DROP ALL OBJECTS");
             statement.execute("create table orders (id bigint primary key, status varchar(20),"
-                    + " order_date date)");
+                    + " order_date date, customer_id bigint)");
             statement.execute("insert into orders values "
-                    + "(1, 'paid', date '2025-03-10'),"
-                    + " (2, 'cancelled', date '2025-05-01'),"
-                    + " (3, 'paid', date '2025-09-20')");
+                    + "(1, 'paid', date '2025-03-10', 2),"
+                    + " (2, 'cancelled', date '2025-05-01', 2),"
+                    + " (3, 'paid', date '2025-09-20', 3)");
             statement.execute("create table invoices (id bigint primary key, customer_id bigint,"
                     + " order_id bigint references orders(id), amount numeric(10,2))");
             statement.execute("insert into invoices values "

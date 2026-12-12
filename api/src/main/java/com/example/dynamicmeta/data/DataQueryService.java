@@ -350,9 +350,6 @@ public final class DataQueryService {
         AggregateSpec spec = aggregateParameterParser.parse(model, parameters);
         List<ResolvedGroup> resolved = resolveRelatedGroups(source, model, spec);
         List<ResolvedFilter> filters = resolveRelatedFilters(source, model, spec);
-        if (filters.stream().anyMatch(plan -> plan.hops().size() > 1)) {
-            throw new IllegalArgumentException("Link chains are not supported yet");
-        }
         List<String> groups = spec.groupBy().stream()
                 .map(AggregateSpec.Group::outputName).toList();
         List<ResolvedFilter> joined = filters.stream()
@@ -620,6 +617,9 @@ public final class DataQueryService {
     private List<Object> matchingKeys(EntityModel base, List<ResolvedFilter> link)
             throws SQLException {
         ResolvedFilter first = link.getFirst();
+        if (first.hops().size() > 1) {
+            return matchingChainKeys(base, link);
+        }
         SourceSchema targetSchema = schemaCache.get(first.targetSource());
         SelectBuilder targetBuilder = builder(targetSchema);
         List<SelectBuilder.FilterCondition> conditions = new ArrayList<>(link.size());
@@ -649,6 +649,105 @@ public final class DataQueryService {
             }
         }
         return keys;
+    }
+
+    /**
+     * RF-005: resolves a cross-source filter chain backwards. The terminal
+     * table is filtered first; each preceding hop then selects that hop's key
+     * where its foreign-key column is in the keys found so far. The first
+     * hop's target keys are the values accepted by the base table's internal
+     * IN filter. Every lookup is capped independently, including same-source
+     * prefixes. As with the single-link path, {@code neq} is SQL {@code <>}:
+     * NULL target values do not match.
+     */
+    private List<Object> matchingChainKeys(EntityModel base, List<ResolvedFilter> link)
+            throws SQLException {
+        ResolvedFilter first = link.getFirst();
+        List<ResolvedHop> hops = first.hops();
+
+        SourceSchema terminalSchema = schemaCache.get(first.targetSource());
+        SelectBuilder terminalBuilder = builder(terminalSchema);
+        List<SelectBuilder.FilterCondition> conditions = new ArrayList<>(link.size());
+        for (ResolvedFilter filter : link) {
+            conditions.add(new SelectBuilder.FilterCondition(
+                    terminalBuilder.quote(filter.targetColumn().name()),
+                    filter.filter().operator(), filter.value()));
+        }
+        SqlStatement terminalLookup = terminalBuilder.selectMatchingKeys(
+                first.targetEntity(), first.targetKey().name(), conditions);
+        List<Object> current = new ArrayList<>();
+        Set<Object> seen = new LinkedHashSet<>();
+        try (Connection connection = registry.get(first.targetSource()).getConnection()) {
+            for (Map<String, Object> row : executeRows(connection, terminalLookup,
+                    crossSourceFilterKeyLimit + 1)) {
+                Object value = bindable(value(row, first.targetKey().name()), first.targetKey());
+                if (value != null && seen.add(matchKey(value, first.targetKey()))) {
+                    current.add(value);
+                }
+            }
+        }
+        if (current.size() > crossSourceFilterKeyLimit) {
+            throw tooManyCrossSourceFilterKeys(first.targetSource(), first.targetEntity());
+        }
+        if (current.isEmpty()) {
+            return List.of();
+        }
+
+        for (int i = hops.size() - 1; i >= 1; i--) {
+            ResolvedHop hop = hops.get(i);
+            current = reverseLookup(hop, hops.get(i - 1).targetKey(), current);
+            if (current.isEmpty()) {
+                return List.of();
+            }
+        }
+
+        ColumnModel baseColumn = resolveColumn(base, hops.getFirst().fromColumn().name());
+        List<Object> result = new ArrayList<>(current.size());
+        seen.clear();
+        for (Object value : current) {
+            Object bound = bindable(value, baseColumn);
+            if (bound != null && seen.add(matchKey(bound, baseColumn))) {
+                result.add(bound);
+            }
+        }
+        return result;
+    }
+
+    /** Maps one hop's target keys back to the key values of its source entity. */
+    private List<Object> reverseLookup(ResolvedHop hop, ColumnModel selectedKey,
+                                      List<Object> targetKeys)
+            throws SQLException {
+        SourceSchema schema = schemaCache.get(hop.fromSource());
+        SelectBuilder selectBuilder = builder(schema);
+        List<Object> result = new ArrayList<>();
+        Set<Object> seen = new LinkedHashSet<>();
+        try (Connection connection = registry.get(hop.fromSource()).getConnection()) {
+            for (int from = 0; from < targetKeys.size(); from += CROSS_SOURCE_LOOKUP_BATCH) {
+                List<Object> batch = targetKeys.subList(from,
+                        Math.min(from + CROSS_SOURCE_LOOKUP_BATCH, targetKeys.size()));
+                SqlStatement lookup = selectBuilder.selectDistinctIn(hop.fromEntity(),
+                        selectedKey.name(), hop.fromColumn().name(), batch);
+                for (Map<String, Object> row : executeRows(connection, lookup,
+                        crossSourceFilterKeyLimit + 1)) {
+                    Object value = bindable(value(row, selectedKey.name()), selectedKey);
+                    if (value != null && seen.add(matchKey(value, selectedKey))) {
+                        result.add(value);
+                        if (result.size() > crossSourceFilterKeyLimit) {
+                            throw tooManyCrossSourceFilterKeys(hop.fromSource(),
+                                    hop.fromEntity());
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private IllegalArgumentException tooManyCrossSourceFilterKeys(String source,
+                                                                   EntityModel entity) {
+        return new IllegalArgumentException("too many matching rows in " + source + ":"
+                + entity.name()
+                + " to filter across databases; narrow the filter");
     }
 
     /**
