@@ -458,8 +458,9 @@ public final class DashboardSpecValidator {
      * Resolves the interpretation's starting entity against the cached schema
      * the same way a widget resolves its own: a {@code from} that is not a
      * {@code source:entity} the data API knows is reported as
-     * {@code interpretation: unknown entity <from>}. An absent or blank
-     * {@code from} names no entity and passes.
+     * {@code interpretation: unknown entity <from>}. Only the leading token
+     * is resolved, so descriptive text after the entity is ignored. An absent
+     * or blank {@code from} names no entity and passes.
      */
     private void validateInterpretationEntity(DashboardInterpretation interpretation,
                                               List<String> errors) {
@@ -467,7 +468,10 @@ public final class DashboardSpecValidator {
                 || interpretation.from().isBlank()) {
             return;
         }
-        String from = interpretation.from();
+        // Models sometimes follow the entity with prose ("sales:order_items
+        // line totals, grouped by ..."); only the leading source:entity token
+        // names the entity, so that is what is resolved and reported.
+        String from = interpretation.from().strip().split("[\\s,;(]", 2)[0];
         int colon = from.indexOf(':');
         if (colon <= 0) {
             errors.add("interpretation: unknown entity " + from);
