@@ -59,6 +59,14 @@ line-chart widgets aggregate, table widgets page rows (25 by default). The LLM
 never produces numbers, HTML or SQL, only the spec, and a spec that does not
 validate is shown as the errors that rejected it.
 
+If generation returns `422` with `missingLinks`, the Ask screen shows an **A link is
+needed** card instead of only a raw validation error. It names the column that needs
+another relationship, lists proposed links (or says that none was suggested), and
+offers **Confirm link and retry** for each candidate. Confirmation is a user action:
+the console confirms the relationship through the graph API and retries the original
+question; the LLM never confirms a link. **Pick a different link** / **Open
+Relationships** provides the manual review path.
+
 Once a dashboard is on screen the button reads **Update dashboard**: each
 question is then sent with the current spec as `previous`, and the API returns
 the complete updated spec (unchanged widgets keep their ids), so "add refunds"

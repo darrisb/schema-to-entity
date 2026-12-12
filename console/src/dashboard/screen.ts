@@ -97,14 +97,17 @@
  */
 
 import { ApiError, type ApiClient } from "../api/client.js";
+import { screenFeedback, type ScreenFeedback } from "../feedback.js";
 import type {
   DashboardInterpretation,
+  MissingLink,
   DashboardResult,
   DashboardSpec,
   DashboardSummaries,
   DashboardWidget,
   SchemaGraph,
 } from "../api/types.js";
+import { missingLinkHeading, noSuggestedLinkText, suggestedLinkText } from "./needs-link.js";
 import { loadValueFormatter } from "./facts.js";
 import {
   buildSpeech,
@@ -296,6 +299,7 @@ export function startAsk(
   client: ApiClient,
   timers: AskTimers = defaultTimers,
   synthesis: SpeechSynthesisLike | null = speechSynthesis(),
+  feedback: ScreenFeedback = screenFeedback,
 ): () => Promise<void> {
   const header = document.createElement("ui-card");
   header.setAttribute("title", "Ask");
@@ -532,12 +536,106 @@ export function startAsk(
   }
 
   /** A question no valid spec could answer: heading first, errors one click away. */
-  function showValidationFailure(errors: readonly string[]): void {
+  function showValidationFailure(
+    errors: readonly string[],
+    reason: string | null = null,
+  ): void {
     showFriendlyError(
-      VALIDATION_HEADING,
+      reason ?? VALIDATION_HEADING,
       VALIDATION_ADVICE,
       errors.length > 0 ? errors : [NO_SPEC_DETAIL],
     );
+  }
+
+  /** Shows the confirmation path for a 422 that names a missing relationship. */
+  function showNeedsLinkFailure(
+    missingLinks: readonly MissingLink[],
+    question: string,
+    previous: DashboardSpec | null,
+  ): void {
+    const card = document.createElement("ui-card");
+    card.setAttribute("title", "A link is needed");
+    card.setAttribute("data-needs-link", "");
+
+    const buttons: HTMLElement[] = [];
+    for (const link of missingLinks) {
+      const heading = document.createElement("p");
+      heading.className = "needs-link-heading";
+      heading.textContent = missingLinkHeading(link);
+      card.appendChild(heading);
+
+      if (link.candidates.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "needs-link-empty";
+        empty.textContent = noSuggestedLinkText();
+        card.appendChild(empty);
+        continue;
+      }
+
+      for (const candidate of link.candidates) {
+        const row = document.createElement("div");
+        row.className = "needs-link-candidate";
+        const suggestion = document.createElement("p");
+        suggestion.textContent = suggestedLinkText(link, candidate);
+        const confirm = document.createElement("ui-button");
+        confirm.setAttribute("label", "Confirm link and retry");
+        confirm.setAttribute("data-action", "confirm-link");
+        confirm.addEventListener("click", () => {
+          setNeedsLinkButtonsEnabled(buttons, false);
+          begin(() => confirmAndRetry(candidate.id, question, previous, buttons));
+        });
+        row.append(suggestion, confirm);
+        card.appendChild(row);
+        buttons.push(confirm);
+      }
+    }
+
+    const open = document.createElement("ui-button");
+    open.setAttribute(
+      "label",
+      missingLinks.some((link) => link.candidates.length > 0)
+        ? "Pick a different link"
+        : "Open Relationships",
+    );
+    open.setAttribute("variant", "secondary");
+    open.setAttribute("data-action", "open-relationships");
+    open.addEventListener("click", () => {
+      window.location.hash = "#/relationships";
+    });
+    card.appendChild(open);
+    buttons.push(open);
+    errorArea.replaceChildren(card);
+    errorArea.hidden = false;
+  }
+
+  function setNeedsLinkButtonsEnabled(buttons: readonly HTMLElement[], enabled: boolean): void {
+    for (const button of buttons) {
+      if (enabled) {
+        button.removeAttribute("disabled");
+      } else {
+        button.setAttribute("disabled", "");
+      }
+    }
+  }
+
+  async function confirmAndRetry(
+    relationshipId: string,
+    question: string,
+    previous: DashboardSpec | null,
+    buttons: readonly HTMLElement[],
+  ): Promise<void> {
+    try {
+      await client.decideRelationship(relationshipId, "confirmed");
+      feedback.notify("Link confirmed. Retrying your question.");
+      questionInput.value = question;
+      await generate(question, previous);
+    } catch (error) {
+      feedback.notify(
+        error instanceof ApiError ? error.message : "Could not confirm the link.",
+        "danger",
+      );
+      setNeedsLinkButtonsEnabled(buttons, true);
+    }
   }
 
   /** The LLM call itself failed: heading first, the server message in details. */
@@ -871,14 +969,17 @@ export function startAsk(
   }
 
   /** One generate run: status and disabled button, then the outcome. */
-  async function generate(): Promise<void> {
+  async function generate(
+    retryQuestion?: string,
+    retryPrevious?: DashboardSpec | null,
+  ): Promise<void> {
     // A countdown that is still running belongs to this question now.
     stopVoiceCountdown();
     // CV-008: asking a new question stops the old dashboard being read aloud
     // right away — waiting for the render would let a slow or failed
     // generation keep speaking the previous dashboard.
     cancelReading();
-    const question = questionInput.value.trim();
+    const question = (retryQuestion ?? questionInput.value).trim();
     if (question === "") {
       showError("Type a question first.");
       clearDashboard();
@@ -892,7 +993,7 @@ export function startAsk(
     try {
       const result: DashboardResult = await client.generateDashboard(
         question,
-        currentSpec,
+        retryPrevious === undefined ? currentSpec : retryPrevious,
       );
       if (generation !== dashboardGeneration) {
         // The dashboard this answer belongs to was cleared (New dashboard)
@@ -902,7 +1003,7 @@ export function startAsk(
       if (result.spec === null) {
         // The LLM could not produce a spec: friendly banner, the validation
         // errors behind 'Show details'.
-        showValidationFailure(result.errors);
+        showValidationFailure(result.errors, result.reason ?? null);
         clearDashboard();
         return;
       }
@@ -921,10 +1022,17 @@ export function startAsk(
         return;
       }
       if (error instanceof ApiError && error.status === 422) {
+        if (error.missingLinks.length > 0) {
+          const previous = retryPrevious === undefined ? currentSpec : retryPrevious;
+          clearDashboard();
+          showNeedsLinkFailure(error.missingLinks, question, previous);
+          return;
+        }
         // A rejected spec: the body's errors as detail lines, one each; the
         // joined message stands in when the body carried none.
         showValidationFailure(
           error.errors.length > 0 ? error.errors : [error.message],
+          error.reason,
         );
       } else if (error instanceof ApiError && error.status === 502) {
         // The model was unreachable or timed out: the server message as detail.

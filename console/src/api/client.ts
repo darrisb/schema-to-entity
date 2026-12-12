@@ -17,6 +17,8 @@ import type {
   DriftReport,
   DashboardResult,
   EntityDescriptor,
+  MissingLink,
+  MissingLinkCandidate,
   RelationshipStatus,
   SchemaGraph,
 } from "./types.js";
@@ -33,12 +35,22 @@ export type FetchImpl = (input: string, init?: RequestInit) => Promise<Response>
 export class ApiError extends Error {
   readonly status: number;
   readonly errors: readonly string[];
+  readonly missingLinks: readonly MissingLink[];
+  readonly reason: string | null;
 
-  constructor(status: number, message: string, errors: readonly string[] = []) {
+  constructor(
+    status: number,
+    message: string,
+    errors: readonly string[] = [],
+    missingLinks: readonly MissingLink[] = [],
+    reason: string | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.errors = errors;
+    this.missingLinks = missingLinks;
+    this.reason = reason;
   }
 }
 
@@ -123,6 +135,56 @@ function messageFromBody(body: unknown, response: Response): string {
 interface DashboardError {
   message: string;
   errors: readonly string[];
+  missingLinks: readonly MissingLink[];
+  reason: string | null;
+}
+
+/** Reads the optional needs-link payload without trusting its shape. */
+function missingLinksFromBody(body: unknown): MissingLink[] {
+  if (body === null || typeof body !== "object") {
+    return [];
+  }
+  const raw = (body as Record<string, unknown>).missingLinks;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const links: MissingLink[] = [];
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== "object") {
+      continue;
+    }
+    const fields = entry as Record<string, unknown>;
+    if (typeof fields.column !== "string") {
+      continue;
+    }
+    const candidates: MissingLinkCandidate[] = [];
+    if (Array.isArray(fields.candidates)) {
+      for (const rawCandidate of fields.candidates) {
+        if (rawCandidate === null || typeof rawCandidate !== "object") {
+          continue;
+        }
+        const candidate = rawCandidate as Record<string, unknown>;
+        if (typeof candidate.id !== "string" || typeof candidate.to !== "string") {
+          continue;
+        }
+        candidates.push({
+          id: candidate.id,
+          to: candidate.to,
+          status: typeof candidate.status === "string" ? candidate.status : "proposed",
+          confidence:
+            typeof candidate.confidence === "number" && Number.isFinite(candidate.confidence)
+              ? candidate.confidence
+              : null,
+        });
+      }
+    }
+    links.push({
+      column: fields.column,
+      label: typeof fields.label === "string" ? fields.label : fields.column,
+      candidates,
+    });
+  }
+  return links;
 }
 
 /**
@@ -140,23 +202,46 @@ async function readDashboardError(response: Response): Promise<DashboardError> {
     body = null;
   }
   if (body !== null && typeof body === "object") {
-    const errors = (body as Record<string, unknown>).errors;
+    const fields = body as Record<string, unknown>;
+    const reason = typeof fields.reason === "string" && fields.reason.length > 0
+      ? fields.reason
+      : null;
+    const errors = fields.errors;
     if (Array.isArray(errors)) {
       const messages = errors.filter(
         (entry): entry is string => typeof entry === "string" && entry.length > 0,
       );
       if (messages.length > 0) {
-        return { message: messages.join("; "), errors: messages };
+        return {
+          message: messages.join("; "),
+          errors: messages,
+          missingLinks: missingLinksFromBody(body),
+          reason,
+        };
       }
     }
   }
-  return { message: messageFromBody(body, response), errors: [] };
+  return {
+    message: messageFromBody(body, response),
+    errors: [],
+    missingLinks: missingLinksFromBody(body),
+    reason: body !== null && typeof body === "object"
+      && typeof (body as Record<string, unknown>).reason === "string"
+      ? (body as Record<string, unknown>).reason as string
+      : null,
+  };
 }
 
 /** The ApiError for a failed dashboard call, carrying its errors list. */
 async function dashboardApiError(response: Response): Promise<ApiError> {
   const failure = await readDashboardError(response);
-  return new ApiError(response.status, failure.message, failure.errors);
+  return new ApiError(
+    response.status,
+    failure.message,
+    failure.errors,
+    failure.missingLinks,
+    failure.reason,
+  );
 }
 
 /**

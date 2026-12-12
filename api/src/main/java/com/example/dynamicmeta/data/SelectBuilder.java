@@ -136,6 +136,24 @@ public final class SelectBuilder {
         return new SqlStatement(sql, new ArrayList<>(values));
     }
 
+    /** Builds a distinct internal lookup selecting one column through another. */
+    public SqlStatement selectDistinctIn(EntityModel entity, String selectedColumn,
+                                         String filterColumn, List<?> values) {
+        Objects.requireNonNull(entity, "entity");
+        Objects.requireNonNull(values, "values");
+        if (values.isEmpty()) {
+            throw new IllegalArgumentException("IN values must not be empty");
+        }
+        String selected = resolveColumn(entity, selectedColumn);
+        String filtered = resolveColumn(entity, filterColumn);
+        String placeholders = values.stream().map(value -> "?")
+                .collect(Collectors.joining(", "));
+        String sql = "SELECT DISTINCT " + quote(selected)
+                + " FROM " + qualifiedTable(entity)
+                + " WHERE " + quote(filtered) + " IN (" + placeholders + ")";
+        return new SqlStatement(sql, new ArrayList<>(values));
+    }
+
     /**
      * RF-004: builds the internal distinct-key lookup that runs on the target
      * side of a cross-database related filter: {@code SELECT DISTINCT key

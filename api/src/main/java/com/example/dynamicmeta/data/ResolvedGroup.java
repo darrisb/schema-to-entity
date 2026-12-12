@@ -1,5 +1,7 @@
 package com.example.dynamicmeta.data;
 
+import java.util.List;
+
 /**
  * One aggregate group turned into the plan that a later step will execute.
  * <p>
@@ -22,11 +24,23 @@ package com.example.dynamicmeta.data;
  */
 public record ResolvedGroup(AggregateSpec.Group group, String targetSource,
                             EntityModel targetEntity, ColumnModel targetKey,
-                            ColumnModel targetColumn, boolean sameSource) {
+                            ColumnModel targetColumn, boolean sameSource,
+                            List<ResolvedHop> hops) {
+
+    public ResolvedGroup {
+        hops = hops == null ? List.of() : List.copyOf(hops);
+    }
+
+    /** Compatibility constructor for callers that construct a one-link plan. */
+    public ResolvedGroup(AggregateSpec.Group group, String targetSource,
+                         EntityModel targetEntity, ColumnModel targetKey,
+                         ColumnModel targetColumn, boolean sameSource) {
+        this(group, targetSource, targetEntity, targetKey, targetColumn, sameSource, List.of());
+    }
 
     /** A pass-through plan for a group that reads the base entity's own column. */
     public static ResolvedGroup plain(AggregateSpec.Group group) {
-        return new ResolvedGroup(group, null, null, null, null, false);
+        return new ResolvedGroup(group, null, null, null, null, false, List.of());
     }
 
     /** True when this group reads a column of a linked table. */

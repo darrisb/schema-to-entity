@@ -80,15 +80,21 @@ public record AggregateSpec(
      * plain column; a null {@code relatedColumn} means the group reads the
      * base entity's own column.
      */
-    public record Group(String column, String relatedColumn, DateBucket bucket) {
+    public record Group(String column, List<String> via, String relatedColumn, DateBucket bucket) {
 
         public Group {
             column = Objects.requireNonNull(column, "group column");
+            via = via == null ? List.of() : List.copyOf(via);
+        }
+
+        /** A one-link related group, retained for existing callers. */
+        public Group(String column, String relatedColumn, DateBucket bucket) {
+            this(column, List.of(), relatedColumn, bucket);
         }
 
         /** A group over the base entity's own column. */
         public Group(String column, DateBucket bucket) {
-            this(column, null, bucket);
+            this(column, List.of(), null, bucket);
         }
 
         /**
@@ -100,6 +106,9 @@ public record AggregateSpec(
          */
         public String outputName() {
             StringBuilder name = new StringBuilder(column);
+            for (String linkColumn : via) {
+                name.append('_').append(linkColumn.toLowerCase(Locale.ROOT));
+            }
             if (relatedColumn != null) {
                 name.append('_').append(relatedColumn.toLowerCase(Locale.ROOT));
             }
@@ -119,12 +128,19 @@ public record AggregateSpec(
      * table when the link is resolved — and {@code rawValue} the value before
      * any conversion.
      */
-    public record RelatedFilter(String operator, String column, String relatedColumn,
-                                String rawValue) {
+    public record RelatedFilter(String operator, String column, List<String> via,
+                                String relatedColumn, String rawValue) {
         public RelatedFilter {
             operator = Objects.requireNonNull(operator, "filter operator");
             column = Objects.requireNonNull(column, "filter column");
             relatedColumn = Objects.requireNonNull(relatedColumn, "related filter column");
+            via = via == null ? List.of() : List.copyOf(via);
+        }
+
+        /** A one-link related filter, retained for existing callers. */
+        public RelatedFilter(String operator, String column, String relatedColumn,
+                             String rawValue) {
+            this(operator, column, List.of(), relatedColumn, rawValue);
         }
     }
 

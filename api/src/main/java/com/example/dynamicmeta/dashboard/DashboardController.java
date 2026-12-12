@@ -1,6 +1,7 @@
 package com.example.dynamicmeta.dashboard;
 
 import java.util.Map;
+import java.util.LinkedHashMap;
 
 import com.example.dynamicmeta.SchemaToEntityProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -71,8 +72,14 @@ public final class DashboardController {
         if (result.spec() != null) {
             return ResponseEntity.ok(result);
         }
-        return ResponseEntity.unprocessableEntity().body(Map.of(
-                "errors", result.errors(), "attempts", result.attempts()));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("errors", result.errors());
+        body.put("attempts", result.attempts());
+        body.put("reason", FailureReason.from(result.errors()));
+        if (!result.missingLinks().isEmpty()) {
+            body.put("missingLinks", generator.candidates(result.missingLinks()));
+        }
+        return ResponseEntity.unprocessableEntity().body(body);
     }
 
     /**

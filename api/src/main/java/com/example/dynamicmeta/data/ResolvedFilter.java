@@ -1,5 +1,7 @@
 package com.example.dynamicmeta.data;
 
+import java.util.List;
+
 /**
  * One related aggregate filter ({@code operator.fk_column->target_column})
  * turned into the plan that a later step will execute.
@@ -32,7 +34,20 @@ package com.example.dynamicmeta.data;
  */
 public record ResolvedFilter(AggregateSpec.RelatedFilter filter, String targetSource,
                              EntityModel targetEntity, ColumnModel targetKey,
-                             ColumnModel targetColumn, boolean sameSource, Object value) {
+                             ColumnModel targetColumn, boolean sameSource, Object value,
+                             List<ResolvedHop> hops) {
+
+    public ResolvedFilter {
+        hops = hops == null ? List.of() : List.copyOf(hops);
+    }
+
+    /** Compatibility constructor for callers that construct a one-link plan. */
+    public ResolvedFilter(AggregateSpec.RelatedFilter filter, String targetSource,
+                          EntityModel targetEntity, ColumnModel targetKey,
+                          ColumnModel targetColumn, boolean sameSource, Object value) {
+        this(filter, targetSource, targetEntity, targetKey, targetColumn, sameSource, value,
+                List.of());
+    }
 
     /** The resolved key of this filter, {@code fk_column->target_column}. */
     public String key() {

@@ -63,6 +63,20 @@ public final class SchemaSummary {
     }
 
     public Document summarize(Set<String> sources, boolean includeValues) {
+        return summarizeGraph(sources, includeValues).document();
+    }
+
+    /**
+     * Renders the dashboard-only form of the summary. Unlike the public
+     * document returned by {@code /api/llm/schema}, this form may show
+     * proposed links so the dashboard model can ask the user to confirm one.
+     */
+    public String dashboardText(Set<String> sources, boolean includeValues) {
+        SummaryGraph summary = summarizeGraph(sources, includeValues);
+        return text(summary.document(), summary.proposedLinks());
+    }
+
+    private SummaryGraph summarizeGraph(Set<String> sources, boolean includeValues) {
         if (sources != null) {
             for (String source : sources) {
                 if (!graphBuilder.sourceNames().contains(source)) {
@@ -73,6 +87,7 @@ public final class SchemaSummary {
         SchemaGraph graph = OverlayApplier.apply(graphBuilder.build(sources),
                 overlayStore.overlay(), false);
         List<Entity> entities = new ArrayList<>();
+        Map<String, List<String>> proposedLinks = new java.util.HashMap<>();
         for (GraphEntity entity : graph.entities()) {
             List<Column> columns = new ArrayList<>();
             for (GraphColumn column : entity.columns()) {
@@ -84,12 +99,17 @@ public final class SchemaSummary {
             List<String> links = links(entity, graph);
             entities.add(new Entity(entity.id(), entity.kind(), entity.keyColumns(),
                     entity.label(), entity.description(), columns, links));
+            proposedLinks.put(entity.id(), proposedLinks(entity, graph));
         }
         entities.sort(Comparator.comparing(Entity::id));
-        return new Document(entities);
+        return new SummaryGraph(new Document(entities), proposedLinks);
     }
 
     public String text(Document document) {
+        return text(document, Map.of());
+    }
+
+    private String text(Document document, Map<String, List<String>> proposedLinks) {
         StringBuilder text = new StringBuilder();
         for (Entity entity : document.entities()) {
             if (!text.isEmpty()) {
@@ -118,9 +138,32 @@ public final class SchemaSummary {
             if (!entity.links().isEmpty()) {
                 text.append("\nlinks: ").append(String.join(", ", entity.links()));
             }
+            List<String> proposed = proposedLinks.getOrDefault(entity.id(), List.of());
+            if (!proposed.isEmpty()) {
+                text.append("\nproposed links (need confirmation): ")
+                        .append(String.join(", ", proposed));
+            }
             text.append('\n');
         }
         return text.toString();
+    }
+
+    private static List<String> proposedLinks(GraphEntity entity, SchemaGraph graph) {
+        String prefix = entity.id() + ".";
+        List<String> links = new ArrayList<>();
+        for (GraphRelationship relationship : graph.relationships()) {
+            if (!GraphRelationship.PROPOSED.equals(relationship.status())
+                    || !relationship.from().startsWith(prefix)) continue;
+            GraphIds.ColumnId target = GraphIds.parseColumnId(relationship.to());
+            links.add(shortColumn(relationship.from()) + " -> "
+                    + entityId(target));
+        }
+        links.sort(String::compareTo);
+        return List.copyOf(links);
+    }
+
+    private static String entityId(GraphIds.ColumnId column) {
+        return GraphIds.entityId(column.source(), column.entity());
     }
 
     private List<String> values(GraphEntity graphEntity, GraphColumn graphColumn) {
@@ -248,6 +291,12 @@ public final class SchemaSummary {
 
     public record Document(List<Entity> entities) {
         public Document { entities = List.copyOf(entities); }
+    }
+
+    private record SummaryGraph(Document document, Map<String, List<String>> proposedLinks) {
+        private SummaryGraph {
+            proposedLinks = Map.copyOf(proposedLinks);
+        }
     }
 
     public record Entity(String id, String kind, List<String> keyColumns, String label,

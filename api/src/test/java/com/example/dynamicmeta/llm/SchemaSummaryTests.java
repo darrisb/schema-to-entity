@@ -116,6 +116,26 @@ class SchemaSummaryTests {
     }
 
     @Test
+    void dashboardTextListsProposedLinksButDefaultSummaryDoesNot() {
+        String text = summary.dashboardText(null, false);
+
+        assertThat(text)
+                .contains("proposed links (need confirmation): customer_id -> crm:customers")
+                .doesNotContain("values:");
+        assertThat(summary.text(summary.summarize(null, false)))
+                .doesNotContain("proposed links (need confirmation)");
+    }
+
+    @Test
+    void dashboardTextOmitsRejectedLinks() {
+        String proposal = GraphIds.relationshipId("commerce:orders.customer_id", "crm:customers.id");
+        overlay.decide(proposal, "rejected");
+
+        assertThat(summary.dashboardText(null, false))
+                .doesNotContain("proposed links (need confirmation)");
+    }
+
+    @Test
     void textForTwoSourceSchemaStaysUnder32Kb() throws Exception {
         byte[] response = mvc.perform(get("/api/llm/schema"))
                 .andExpect(status().isOk())

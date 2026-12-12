@@ -2,6 +2,7 @@ package com.example.dynamicmeta.dashboard;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -14,6 +15,7 @@ import com.example.dynamicmeta.data.AggregateSpec;
 import com.example.dynamicmeta.data.DateBucket;
 import com.example.dynamicmeta.data.EntityModel;
 import com.example.dynamicmeta.data.EntityNotFoundException;
+import com.example.dynamicmeta.data.MissingLinkException;
 import com.example.dynamicmeta.data.QueryParameterParser;
 import com.example.dynamicmeta.data.RelatedGroupResolver;
 import com.example.dynamicmeta.data.ResolvedFilter;
@@ -21,6 +23,7 @@ import com.example.dynamicmeta.data.ResolvedGroup;
 import com.example.dynamicmeta.data.SchemaCache;
 import com.example.dynamicmeta.data.SourceNotFoundException;
 import com.example.dynamicmeta.data.SourceSchema;
+import com.example.dynamicmeta.graph.GraphIds;
 
 /**
  * Checks a dashboard spec. {@link #validateStructure(DashboardSpec)} checks
@@ -57,12 +60,13 @@ public final class DashboardSpecValidator {
     /**
      * Filter keys must carry an operator prefix, so a spec can never slip a
      * reserved parameter such as limit, group or fields in through filters.
-     * A key may also name a column of a linked table,
-     * {@code operator.fk_column->target_column}: exactly one arrow, with
-     * neither part carrying a dot or whitespace.
+     * A key may also name a column reached through a link chain,
+     * {@code operator.fk_column->intermediate_column->target_column}, with
+     * up to two arrows and no part carrying a dot or whitespace.
      */
     private static final Pattern FILTER_KEY_PATTERN =
-            Pattern.compile("(eq|neq|gt|gte|lt|lte|contains|isnull)\\.[^.\\s>]+(->[^.\\s>]+)?");
+            Pattern.compile("(eq|neq|gt|gte|lt|lte|contains|isnull)\\.[^.\\s>]+"
+                    + "(?:->[^.\\s>]+){0,2}");
     private static final int MAX_METRIC_OUTPUTS = 5;
     private static final int MAX_FIELDS = 12;
     private static final int MAX_LIMIT = 100;
@@ -140,6 +144,7 @@ public final class DashboardSpecValidator {
         }
         List<DashboardWidget> widgets = spec.widgets();
         List<String> errors = new ArrayList<>();
+        Set<String> missingLinks = new LinkedHashSet<>();
         validateInterpretationEntity(spec.interpretation(), errors);
         for (int i = 0; i < widgets.size(); i++) {
             DashboardWidget widget = widgets.get(i);
@@ -147,14 +152,14 @@ public final class DashboardSpecValidator {
             if (DashboardWidget.TYPE_TABLE.equals(widget.type())) {
                 validateTableQuery(widget, prefix, errors);
             } else {
-                validateAggregateQuery(widget, prefix, errors);
+                validateAggregateQuery(widget, prefix, errors, missingLinks);
             }
         }
-        return new DashboardValidationResult(errors);
+        return new DashboardValidationResult(errors, List.copyOf(missingLinks));
     }
 
     private void validateAggregateQuery(DashboardWidget widget, String prefix,
-                                        List<String> errors) {
+                                        List<String> errors, Set<String> missingLinks) {
         ResolvedEntity resolved = resolveEntity(widget, prefix, errors);
         if (resolved == null) {
             return;
@@ -163,6 +168,11 @@ public final class DashboardSpecValidator {
         try {
             spec = aggregateParameterParser.parse(resolved.entity(),
                     WidgetQueryParameters.toParameters(widget));
+        } catch (MissingLinkException exception) {
+            missingLinks.add(GraphIds.columnId(exception.source(), exception.entity(),
+                    exception.column()));
+            errors.add(prefix + ": " + exception.getMessage());
+            return;
         } catch (IllegalArgumentException exception) {
             errors.add(prefix + ": " + exception.getMessage());
             return;
@@ -170,6 +180,11 @@ public final class DashboardSpecValidator {
         List<ResolvedGroup> plan;
         try {
             plan = resolveGroups(widget.entity(), resolved, spec);
+        } catch (MissingLinkException exception) {
+            missingLinks.add(GraphIds.columnId(exception.source(), exception.entity(),
+                    exception.column()));
+            errors.add(prefix + ": " + exception.getMessage());
+            return;
         } catch (IllegalArgumentException exception) {
             errors.add(prefix + ": " + exception.getMessage());
             return;
@@ -177,6 +192,11 @@ public final class DashboardSpecValidator {
         List<ResolvedFilter> filters;
         try {
             filters = resolveFilters(widget.entity(), resolved, spec);
+        } catch (MissingLinkException exception) {
+            missingLinks.add(GraphIds.columnId(exception.source(), exception.entity(),
+                    exception.column()));
+            errors.add(prefix + ": " + exception.getMessage());
+            return;
         } catch (IllegalArgumentException exception) {
             errors.add(prefix + ": " + exception.getMessage());
             return;

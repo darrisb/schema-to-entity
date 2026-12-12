@@ -196,6 +196,22 @@ export interface DashboardResult {
   spec: DashboardSpec | null;
   errors: string[];
   attempts: number;
+  reason?: string;
+}
+
+/** One proposed relationship returned when dashboard validation needs a link. */
+export interface MissingLinkCandidate {
+  id: string;
+  to: string;
+  status: string;
+  confidence: number | null;
+}
+
+/** A column whose relationship must be confirmed before generation can work. */
+export interface MissingLink {
+  column: string;
+  label: string;
+  candidates: MissingLinkCandidate[];
 }
 
 /**

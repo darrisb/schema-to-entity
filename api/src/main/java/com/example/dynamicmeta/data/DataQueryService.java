@@ -476,16 +476,59 @@ public final class DataQueryService {
     }
 
     /**
-     * RG-004 step 2: the target value of every distinct non-null link value,
-     * keyed for lookup through {@link #matchKey} on the target key column.
-     * A date-bucketed group stores the first day of the bucket instead,
-     * computed by {@link DateBucketValue} because the bucket cannot run as
-     * SQL in the base database. The query runs on the target source's own
-     * builder and connection with the same bound-IN statement expansion
-     * uses, {@value #CROSS_SOURCE_LOOKUP_BATCH} values per statement.
+     * RG-004 step 2: resolves every distinct base link value through the
+     * complete relationship path. Each hop reads the current key and the
+     * next column from that hop's own source, then the resulting map is used
+     * as the input to the next lookup. This also handles paths that remain in
+     * the base source for one or more hops before crossing to another source.
+     * A date-bucketed group stores the first day of the bucket for the
+     * existing single-link path; chain buckets are rejected by the resolver.
      */
     private Map<Object, Object> targetValues(ResolvedGroup plan,
                                              List<Map<String, Object>> baseRows)
+            throws SQLException {
+        List<ResolvedHop> hops = plan.hops();
+        if (hops.size() <= 1) {
+            return targetValuesSingleLink(plan, baseRows);
+        }
+
+        ColumnModel firstKey = hops.getFirst().targetKey();
+        Map<Object, Object> current = new LinkedHashMap<>();
+        Set<Object> seenKeys = new LinkedHashSet<>();
+        for (Map<String, Object> row : baseRows) {
+            Object value = bindable(value(row, plan.group().column()), firstKey);
+            if (value != null && seenKeys.add(matchKey(value, firstKey))) {
+                current.put(matchKey(value, firstKey), value);
+            }
+        }
+
+        for (int i = 0; i < hops.size() && !current.isEmpty(); i++) {
+            ResolvedHop hop = hops.get(i);
+            ColumnModel nextColumn = i + 1 < hops.size()
+                    ? hops.get(i + 1).fromColumn() : plan.targetColumn();
+            List<Object> values = new ArrayList<>();
+            Set<Object> hopKeys = new LinkedHashSet<>();
+            for (Object value : current.values()) {
+                Object bindable = bindable(value, hop.targetKey());
+                if (bindable != null && hopKeys.add(matchKey(bindable, hop.targetKey()))) {
+                    values.add(bindable);
+                }
+            }
+            Map<Object, Object> lookupValues = lookupHop(hop, nextColumn, values);
+            Map<Object, Object> next = new LinkedHashMap<>();
+            for (Map.Entry<Object, Object> entry : current.entrySet()) {
+                Object keyValue = bindable(entry.getValue(), hop.targetKey());
+                next.put(entry.getKey(), keyValue == null ? null
+                        : lookupValues.get(matchKey(keyValue, hop.targetKey())));
+            }
+            current = next;
+        }
+        return current;
+    }
+
+    /** Keeps the established one-link lookup, including its optional bucket. */
+    private Map<Object, Object> targetValuesSingleLink(ResolvedGroup plan,
+                                                        List<Map<String, Object>> baseRows)
             throws SQLException {
         EntityModel target = plan.targetEntity();
         ColumnModel key = plan.targetKey();
@@ -499,12 +542,12 @@ public final class DataQueryService {
                 values.add(value);
             }
         }
-        Map<Object, Object> targets = new LinkedHashMap<>();
         if (values.isEmpty()) {
-            return targets;
+            return Map.of();
         }
         SourceSchema targetSchema = schemaCache.get(plan.targetSource());
         SelectBuilder targetBuilder = builder(targetSchema);
+        Map<Object, Object> targets = new LinkedHashMap<>();
         try (Connection connection = registry.get(plan.targetSource()).getConnection()) {
             for (int from = 0; from < values.size(); from += CROSS_SOURCE_LOOKUP_BATCH) {
                 List<Object> batch = values.subList(from,
@@ -518,6 +561,28 @@ public final class DataQueryService {
             }
         }
         return targets;
+    }
+
+    /** Reads one relationship hop, returning target-key -> next-column values. */
+    private Map<Object, Object> lookupHop(ResolvedHop hop, ColumnModel nextColumn,
+                                          List<Object> values) throws SQLException {
+        SourceSchema targetSchema = schemaCache.get(hop.targetSource());
+        SelectBuilder targetBuilder = builder(targetSchema);
+        Map<Object, Object> result = new LinkedHashMap<>();
+        try (Connection connection = registry.get(hop.targetSource()).getConnection()) {
+            for (int from = 0; from < values.size(); from += CROSS_SOURCE_LOOKUP_BATCH) {
+                List<Object> batch = values.subList(from,
+                        Math.min(from + CROSS_SOURCE_LOOKUP_BATCH, values.size()));
+                SqlStatement lookup = targetBuilder.selectIn(hop.targetEntity(),
+                        hop.targetKey().name(), batch);
+                for (Map<String, Object> match : executeRows(connection, lookup, batch.size())) {
+                    Object key = value(match, hop.targetKey().name());
+                    result.putIfAbsent(matchKey(key, hop.targetKey()),
+                            value(match, nextColumn.name()));
+                }
+            }
+        }
+        return result;
     }
 
     /**
@@ -552,6 +617,9 @@ public final class DataQueryService {
     private List<Object> matchingKeys(EntityModel base, List<ResolvedFilter> link)
             throws SQLException {
         ResolvedFilter first = link.getFirst();
+        if (first.hops().size() > 1) {
+            return matchingChainKeys(base, link);
+        }
         SourceSchema targetSchema = schemaCache.get(first.targetSource());
         SelectBuilder targetBuilder = builder(targetSchema);
         List<SelectBuilder.FilterCondition> conditions = new ArrayList<>(link.size());
@@ -581,6 +649,105 @@ public final class DataQueryService {
             }
         }
         return keys;
+    }
+
+    /**
+     * RF-005: resolves a cross-source filter chain backwards. The terminal
+     * table is filtered first; each preceding hop then selects that hop's key
+     * where its foreign-key column is in the keys found so far. The first
+     * hop's target keys are the values accepted by the base table's internal
+     * IN filter. Every lookup is capped independently, including same-source
+     * prefixes. As with the single-link path, {@code neq} is SQL {@code <>}:
+     * NULL target values do not match.
+     */
+    private List<Object> matchingChainKeys(EntityModel base, List<ResolvedFilter> link)
+            throws SQLException {
+        ResolvedFilter first = link.getFirst();
+        List<ResolvedHop> hops = first.hops();
+
+        SourceSchema terminalSchema = schemaCache.get(first.targetSource());
+        SelectBuilder terminalBuilder = builder(terminalSchema);
+        List<SelectBuilder.FilterCondition> conditions = new ArrayList<>(link.size());
+        for (ResolvedFilter filter : link) {
+            conditions.add(new SelectBuilder.FilterCondition(
+                    terminalBuilder.quote(filter.targetColumn().name()),
+                    filter.filter().operator(), filter.value()));
+        }
+        SqlStatement terminalLookup = terminalBuilder.selectMatchingKeys(
+                first.targetEntity(), first.targetKey().name(), conditions);
+        List<Object> current = new ArrayList<>();
+        Set<Object> seen = new LinkedHashSet<>();
+        try (Connection connection = registry.get(first.targetSource()).getConnection()) {
+            for (Map<String, Object> row : executeRows(connection, terminalLookup,
+                    crossSourceFilterKeyLimit + 1)) {
+                Object value = bindable(value(row, first.targetKey().name()), first.targetKey());
+                if (value != null && seen.add(matchKey(value, first.targetKey()))) {
+                    current.add(value);
+                }
+            }
+        }
+        if (current.size() > crossSourceFilterKeyLimit) {
+            throw tooManyCrossSourceFilterKeys(first.targetSource(), first.targetEntity());
+        }
+        if (current.isEmpty()) {
+            return List.of();
+        }
+
+        for (int i = hops.size() - 1; i >= 1; i--) {
+            ResolvedHop hop = hops.get(i);
+            current = reverseLookup(hop, hops.get(i - 1).targetKey(), current);
+            if (current.isEmpty()) {
+                return List.of();
+            }
+        }
+
+        ColumnModel baseColumn = resolveColumn(base, hops.getFirst().fromColumn().name());
+        List<Object> result = new ArrayList<>(current.size());
+        seen.clear();
+        for (Object value : current) {
+            Object bound = bindable(value, baseColumn);
+            if (bound != null && seen.add(matchKey(bound, baseColumn))) {
+                result.add(bound);
+            }
+        }
+        return result;
+    }
+
+    /** Maps one hop's target keys back to the key values of its source entity. */
+    private List<Object> reverseLookup(ResolvedHop hop, ColumnModel selectedKey,
+                                      List<Object> targetKeys)
+            throws SQLException {
+        SourceSchema schema = schemaCache.get(hop.fromSource());
+        SelectBuilder selectBuilder = builder(schema);
+        List<Object> result = new ArrayList<>();
+        Set<Object> seen = new LinkedHashSet<>();
+        try (Connection connection = registry.get(hop.fromSource()).getConnection()) {
+            for (int from = 0; from < targetKeys.size(); from += CROSS_SOURCE_LOOKUP_BATCH) {
+                List<Object> batch = targetKeys.subList(from,
+                        Math.min(from + CROSS_SOURCE_LOOKUP_BATCH, targetKeys.size()));
+                SqlStatement lookup = selectBuilder.selectDistinctIn(hop.fromEntity(),
+                        selectedKey.name(), hop.fromColumn().name(), batch);
+                for (Map<String, Object> row : executeRows(connection, lookup,
+                        crossSourceFilterKeyLimit + 1)) {
+                    Object value = bindable(value(row, selectedKey.name()), selectedKey);
+                    if (value != null && seen.add(matchKey(value, selectedKey))) {
+                        result.add(value);
+                        if (result.size() > crossSourceFilterKeyLimit) {
+                            throw tooManyCrossSourceFilterKeys(hop.fromSource(),
+                                    hop.fromEntity());
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private IllegalArgumentException tooManyCrossSourceFilterKeys(String source,
+                                                                   EntityModel entity) {
+        return new IllegalArgumentException("too many matching rows in " + source + ":"
+                + entity.name()
+                + " to filter across databases; narrow the filter");
     }
 
     /**

@@ -474,16 +474,15 @@ class DashboardSpecValidatorStructureTests {
     }
 
     @Test
-    void relatedFilterKeyWithTwoArrowsIsReported() {
+    void relatedFilterKeyWithTwoArrowsPassesStructure() {
         DashboardWidget widget = filtered(kpi("w1", "Total"),
                 Map.of("eq.order_id->status->extra", "cancelled"));
 
         DashboardValidationResult result = DashboardSpecValidator.validateStructure(
                 new DashboardSpec("Overview", List.of(widget)));
 
-        assertThat(result.errors()).singleElement().asString()
-                .startsWith("w1: filter 'eq.order_id->status->extra'"
-                        + " must be operator.column or operator.fk_column->target_column");
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
     }
 
     /** A complete, valid interpretation naming the entity of the widgets below. */

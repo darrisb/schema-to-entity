@@ -118,7 +118,8 @@ public final class AggregateBuilder {
                         .append(' ').append(join.alias())
                         .append(" ON ").append(join.alias()).append('.')
                         .append(sql.quote(join.key().name()))
-                        .append(" = b.").append(sql.quote(join.baseColumn()));
+                        .append(" = ").append(join.parentAlias()).append('.')
+                        .append(sql.quote(join.baseColumn()));
             }
         }
         sql.appendWhere(statement, entity, spec.equals(), spec.notEquals(), spec.contains(),
@@ -209,9 +210,8 @@ public final class AggregateBuilder {
                 throw new IllegalStateException("Related group '" + plan.group().outputName()
                         + "' was resolved without its join target");
             }
-            String baseColumn = sql.resolveColumn(entity, plan.group().column());
-            joins.computeIfAbsent(baseColumn.toLowerCase(Locale.ROOT), name -> new Join(
-                    "j" + (joins.size() + 1), plan.targetEntity(), plan.targetKey(), baseColumn));
+            addJoins(entity, plan.group().column(), plan.hops(), plan.targetEntity(),
+                    plan.targetKey(), joins);
         }
 
         // RF-003: each same-source related filter reads the alias of its link
@@ -228,10 +228,9 @@ public final class AggregateBuilder {
                 throw new IllegalStateException("Related filter '" + plan.key()
                         + "' was resolved without its join target");
             }
-            String baseColumn = sql.resolveColumn(entity, plan.filter().column());
-            Join join = joins.computeIfAbsent(baseColumn.toLowerCase(Locale.ROOT), name ->
-                    new Join("j" + (joins.size() + 1), plan.targetEntity(), plan.targetKey(),
-                            baseColumn));
+            addJoins(entity, plan.filter().column(), plan.hops(), plan.targetEntity(),
+                    plan.targetKey(), joins);
+            Join join = joins.get(pathKey(plan.filter().column(), plan.hops()));
             conditions.add(new SelectBuilder.FilterCondition(
                     join.alias() + "." + sql.quote(plan.targetColumn().name()),
                     plan.filter().operator(), plan.value()));
@@ -255,14 +254,12 @@ public final class AggregateBuilder {
             AggregateSpec.Group group = plan.group();
             DateBucket bucket = group.bucket();
             if (plan.related()) {
-                Join join = joins.get(
-                        sql.resolveColumn(entity, group.column()).toLowerCase(Locale.ROOT));
+                Join join = joins.get(pathKey(group.column(), plan.hops()));
                 String target = plan.targetColumn().name();
                 String reference = join.alias() + "." + sql.quote(target);
                 groups.add(new GroupTerm(bucket == null ? reference
                                 : DateBucketSql.expression(databaseType, reference, bucket),
-                        join.baseColumn() + "_" + lower(target)
-                                + (bucket == null ? "" : "_" + lower(bucket.name())),
+                        group.outputName(),
                         bucket));
             } else {
                 String column = sql.resolveColumn(entity, group.column());
@@ -277,6 +274,44 @@ public final class AggregateBuilder {
         ensureUniqueOutputNames(groups, metrics);
         return new Plan(List.copyOf(groups), metrics, List.copyOf(joins.values()),
                 List.copyOf(conditions), baseAlias);
+    }
+
+    /** Adds each hop in a resolved same-source path, reusing every prefix. */
+    private void addJoins(EntityModel base, String firstColumn, List<ResolvedHop> hops,
+                          EntityModel target, ColumnModel targetKey,
+                          Map<String, Join> joins) {
+        if (hops.isEmpty()) {
+            String baseColumn = sql.resolveColumn(base, firstColumn);
+            joins.computeIfAbsent(pathKey(firstColumn, hops), name -> new Join(
+                    "j" + (joins.size() + 1), target, targetKey, baseColumn, "b"));
+            return;
+        }
+
+        String parentAlias = "b";
+        List<String> path = new ArrayList<>();
+        for (ResolvedHop hop : hops) {
+            String fromColumn = hop.fromColumn().name();
+            path.add(fromColumn);
+            String key = String.join("\u0000", path).toLowerCase(Locale.ROOT);
+            Join join = joins.get(key);
+            if (join == null) {
+                join = new Join("j" + (joins.size() + 1), hop.targetEntity(),
+                        hop.targetKey(), fromColumn, parentAlias);
+                joins.put(key, join);
+            }
+            parentAlias = join.alias();
+        }
+    }
+
+    private String pathKey(String firstColumn, List<ResolvedHop> hops) {
+        if (hops.isEmpty()) {
+            return firstColumn.toLowerCase(Locale.ROOT);
+        }
+        List<String> path = new ArrayList<>();
+        for (ResolvedHop hop : hops) {
+            path.add(hop.fromColumn().name());
+        }
+        return String.join("\u0000", path).toLowerCase(Locale.ROOT);
     }
 
     private ResolvedMetric resolveMetric(EntityModel entity, AggregateSpec.Metric metric) {
@@ -397,7 +432,8 @@ public final class AggregateBuilder {
     }
 
     /** One linked table joined under its alias on the base relationship column. */
-    private record Join(String alias, EntityModel target, ColumnModel key, String baseColumn) {
+    private record Join(String alias, EntityModel target, ColumnModel key, String baseColumn,
+                        String parentAlias) {
     }
 
     /** A fully resolved build: groups and metrics, the joins they need, the related-filter

@@ -126,6 +126,7 @@ class DashboardControllerTests {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.spec").doesNotExist())
                 .andExpect(jsonPath("$.errors[0]").value("w1: unknown entity billing:nope"))
+                .andExpect(jsonPath("$.reason").value("The question needs a table this data does not have."))
                 .andExpect(jsonPath("$.attempts").value(2));
     }
 

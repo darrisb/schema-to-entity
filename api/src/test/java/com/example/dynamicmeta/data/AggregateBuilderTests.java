@@ -40,7 +40,13 @@ class AggregateBuilderTests {
     private static final EntityModel LINKED_ORDERS = new EntityModel("orders", "table", List.of(
             new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
             new ColumnModel("order_date", "timestamp", ColumnCategory.TIMESTAMP, false),
+            new ColumnModel("customer_id", "bigint", ColumnCategory.NUMBER, false),
             new ColumnModel("status", "varchar(20)", ColumnCategory.TEXT, false)),
+            List.of("id"));
+
+    private static final EntityModel CUSTOMERS = new EntityModel("customers", "table", List.of(
+            new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("region", "varchar(20)", ColumnCategory.TEXT, false)),
             List.of("id"));
 
     @Test
@@ -611,6 +617,73 @@ class AggregateBuilderTests {
                         + " WHERE LOWER(j1.\"name\") LIKE LOWER(?) ESCAPE '!'"
                         + " ORDER BY \"count\" DESC");
         assertThat(statement.parameters()).containsExactly("%100!%!_off!!%");
+    }
+
+    @Test
+    void sameSourceChainJoinsEachHopAndSharesThePrefixWithAFilter() {
+        AggregateSpec.Group region = new AggregateSpec.Group("order_id",
+                List.of("customer_id"), "region", null);
+        AggregateSpec.RelatedFilter west = new AggregateSpec.RelatedFilter("eq", "order_id",
+                List.of("customer_id"), "region", "West");
+        AggregateSpec spec = new AggregateSpec(List.of(region),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.SUM, "line_total")),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null, List.of(west));
+        List<ResolvedHop> hops = chainHops();
+        List<ResolvedGroup> groups = List.of(new ResolvedGroup(region, "sales", CUSTOMERS,
+                discoveredColumn(CUSTOMERS, "id"), discoveredColumn(CUSTOMERS, "region"), true,
+                hops));
+        List<ResolvedFilter> filters = List.of(new ResolvedFilter(west, "sales", CUSTOMERS,
+                discoveredColumn(CUSTOMERS, "id"), discoveredColumn(CUSTOMERS, "region"), true,
+                "West", hops));
+
+        SqlStatement statement = new AggregateBuilder(DatabaseType.POSTGRESQL, "public")
+                .aggregate(ORDER_ITEMS, spec, groups, filters);
+
+        assertThat(statement.sql()).isEqualTo(
+                "SELECT j2.\"region\" AS \"order_id_customer_id_region\","
+                        + " SUM(b.\"line_total\") AS \"sum_line_total\""
+                        + " FROM \"public\".\"order_items\" b"
+                        + " LEFT JOIN \"public\".\"orders\" j1 ON j1.\"id\" = b.\"order_id\""
+                        + " LEFT JOIN \"public\".\"customers\" j2"
+                        + " ON j2.\"id\" = j1.\"customer_id\""
+                        + " WHERE j2.\"region\" = ? GROUP BY j2.\"region\""
+                        + " ORDER BY \"sum_line_total\" DESC");
+        assertThat(statement.parameters()).containsExactly("West");
+    }
+
+    @Test
+    void sameSourceChainNeqFilterKeepsNullJoinedRows() {
+        AggregateSpec.Group region = new AggregateSpec.Group("order_id",
+                List.of("customer_id"), "region", null);
+        AggregateSpec.RelatedFilter west = new AggregateSpec.RelatedFilter("neq", "order_id",
+                List.of("customer_id"), "region", "West");
+        AggregateSpec spec = new AggregateSpec(List.of(region),
+                List.of(new AggregateSpec.Metric(AggregateSpec.Function.COUNT, null)),
+                Map.of(), Map.of(), Map.of(), Map.of(), List.of(), null, null, List.of(west));
+        List<ResolvedHop> hops = chainHops();
+        ResolvedGroup group = new ResolvedGroup(region, "sales", CUSTOMERS,
+                discoveredColumn(CUSTOMERS, "id"), discoveredColumn(CUSTOMERS, "region"), true,
+                hops);
+        ResolvedFilter filter = new ResolvedFilter(west, "sales", CUSTOMERS,
+                discoveredColumn(CUSTOMERS, "id"), discoveredColumn(CUSTOMERS, "region"), true,
+                "West", hops);
+
+        SqlStatement statement = new AggregateBuilder(DatabaseType.POSTGRESQL)
+                .aggregate(ORDER_ITEMS, spec, List.of(group), List.of(filter));
+
+        assertThat(statement.sql()).contains("LEFT JOIN \"orders\" j1")
+                .contains("LEFT JOIN \"customers\" j2")
+                .doesNotContain("j3")
+                .contains("(j2.\"region\" <> ? OR j2.\"region\" IS NULL)");
+    }
+
+    private static List<ResolvedHop> chainHops() {
+        return List.of(
+                new ResolvedHop("sales", ORDER_ITEMS, discoveredColumn(ORDER_ITEMS, "order_id"),
+                        "sales", LINKED_ORDERS, discoveredColumn(LINKED_ORDERS, "id")),
+                new ResolvedHop("sales", LINKED_ORDERS,
+                        discoveredColumn(LINKED_ORDERS, "customer_id"), "sales", CUSTOMERS,
+                        discoveredColumn(CUSTOMERS, "id")));
     }
 
     @Test
