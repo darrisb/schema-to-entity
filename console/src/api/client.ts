@@ -36,18 +36,21 @@ export class ApiError extends Error {
   readonly status: number;
   readonly errors: readonly string[];
   readonly missingLinks: readonly MissingLink[];
+  readonly reason: string | null;
 
   constructor(
     status: number,
     message: string,
     errors: readonly string[] = [],
     missingLinks: readonly MissingLink[] = [],
+    reason: string | null = null,
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.errors = errors;
     this.missingLinks = missingLinks;
+    this.reason = reason;
   }
 }
 
@@ -133,6 +136,7 @@ interface DashboardError {
   message: string;
   errors: readonly string[];
   missingLinks: readonly MissingLink[];
+  reason: string | null;
 }
 
 /** Reads the optional needs-link payload without trusting its shape. */
@@ -198,7 +202,11 @@ async function readDashboardError(response: Response): Promise<DashboardError> {
     body = null;
   }
   if (body !== null && typeof body === "object") {
-    const errors = (body as Record<string, unknown>).errors;
+    const fields = body as Record<string, unknown>;
+    const reason = typeof fields.reason === "string" && fields.reason.length > 0
+      ? fields.reason
+      : null;
+    const errors = fields.errors;
     if (Array.isArray(errors)) {
       const messages = errors.filter(
         (entry): entry is string => typeof entry === "string" && entry.length > 0,
@@ -208,6 +216,7 @@ async function readDashboardError(response: Response): Promise<DashboardError> {
           message: messages.join("; "),
           errors: messages,
           missingLinks: missingLinksFromBody(body),
+          reason,
         };
       }
     }
@@ -216,13 +225,23 @@ async function readDashboardError(response: Response): Promise<DashboardError> {
     message: messageFromBody(body, response),
     errors: [],
     missingLinks: missingLinksFromBody(body),
+    reason: body !== null && typeof body === "object"
+      && typeof (body as Record<string, unknown>).reason === "string"
+      ? (body as Record<string, unknown>).reason as string
+      : null,
   };
 }
 
 /** The ApiError for a failed dashboard call, carrying its errors list. */
 async function dashboardApiError(response: Response): Promise<ApiError> {
   const failure = await readDashboardError(response);
-  return new ApiError(response.status, failure.message, failure.errors, failure.missingLinks);
+  return new ApiError(
+    response.status,
+    failure.message,
+    failure.errors,
+    failure.missingLinks,
+    failure.reason,
+  );
 }
 
 /**

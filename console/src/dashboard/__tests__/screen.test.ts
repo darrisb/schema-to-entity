@@ -740,7 +740,13 @@ test("a validation failure without an error list still shows the friendly headin
 test("a 422 from generate shows the friendly heading and hides the errors until clicked", async () => {
   const errors = ["w1: unknown entity billing:nope", "w2: unknown column 'amount'"];
   const fake = fakeClient(SPEC, {
-    generateError: new ApiError(422, errors.join("; "), errors),
+    generateError: new ApiError(
+      422,
+      errors.join("; "),
+      errors,
+      [],
+      "The question needs a column this data does not have.",
+    ),
   });
   const { container, done } = mount(fake.client);
 
@@ -752,7 +758,7 @@ test("a 422 from generate shows the friendly heading and hides the errors until 
   assert.ok(heading);
   assert.equal(
     heading.textContent,
-    "Couldn't build a dashboard for that question",
+    "The question needs a column this data does not have.",
   );
   const advice = area.querySelector<HTMLElement>(".error-advice");
   assert.ok(advice);

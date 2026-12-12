@@ -536,9 +536,12 @@ export function startAsk(
   }
 
   /** A question no valid spec could answer: heading first, errors one click away. */
-  function showValidationFailure(errors: readonly string[]): void {
+  function showValidationFailure(
+    errors: readonly string[],
+    reason: string | null = null,
+  ): void {
     showFriendlyError(
-      VALIDATION_HEADING,
+      reason ?? VALIDATION_HEADING,
       VALIDATION_ADVICE,
       errors.length > 0 ? errors : [NO_SPEC_DETAIL],
     );
@@ -1000,7 +1003,7 @@ export function startAsk(
       if (result.spec === null) {
         // The LLM could not produce a spec: friendly banner, the validation
         // errors behind 'Show details'.
-        showValidationFailure(result.errors);
+        showValidationFailure(result.errors, result.reason ?? null);
         clearDashboard();
         return;
       }
@@ -1029,6 +1032,7 @@ export function startAsk(
         // joined message stands in when the body carried none.
         showValidationFailure(
           error.errors.length > 0 ? error.errors : [error.message],
+          error.reason,
         );
       } else if (error instanceof ApiError && error.status === 502) {
         // The model was unreachable or timed out: the server message as detail.

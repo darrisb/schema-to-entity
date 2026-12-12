@@ -196,6 +196,7 @@ export interface DashboardResult {
   spec: DashboardSpec | null;
   errors: string[];
   attempts: number;
+  reason?: string;
 }
 
 /** One proposed relationship returned when dashboard validation needs a link. */
