@@ -564,6 +564,22 @@ class DashboardSpecValidatorQueryTests {
     }
 
     @Test
+    void interpretationFromWithTextAfterTheEntityResolvesTheEntity() {
+        DashboardInterpretation known = new DashboardInterpretation(
+                "Total spend", "sum of amount", "orders:expenses amounts, grouped by month",
+                List.of(), null, List.of());
+        DashboardInterpretation unknown = new DashboardInterpretation(
+                "Total spend", "sum of amount", "orders:receipts totals, by month",
+                List.of(), null, List.of());
+
+        assertThat(validator.validate(new DashboardSpec(known, "Spend",
+                List.of(kpi("orders:expenses", "sum:amount", "sum_amount")))).errors()).isEmpty();
+        assertThat(validator.validate(new DashboardSpec(unknown, "Spend",
+                List.of(kpi("orders:expenses", "sum:amount", "sum_amount")))).errors())
+                .containsExactly("interpretation: unknown entity orders:receipts");
+    }
+
+    @Test
     void interpretationFromWithoutSourceIsReported() {
         DashboardInterpretation interpretation = new DashboardInterpretation(
                 "Total spend", "sum of amount", "expenses", List.of(), null, List.of());

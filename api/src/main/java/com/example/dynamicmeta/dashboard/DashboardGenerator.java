@@ -195,6 +195,7 @@ public class DashboardGenerator {
             return new Attempt(null, List.of("the reply was not a valid dashboard spec: "
                     + trimmed(e.getOriginalMessage())), List.of());
         }
+        spec = DashboardSpecRepair.repair(spec);
         DashboardValidationResult validation = validator.validate(spec);
         return new Attempt(validation.isValid() ? spec : null, validation.errors(),
                 validation.missingLinks());
