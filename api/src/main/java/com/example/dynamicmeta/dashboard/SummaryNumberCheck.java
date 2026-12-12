@@ -1,6 +1,8 @@
 package com.example.dynamicmeta.dashboard;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Collection;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -55,11 +57,27 @@ public final class SummaryNumberCheck {
 
     /** The numbers of {@code text} that no fact backs, in reading order. */
     public static List<String> unbackedNumbers(String text, List<Fact> facts) {
+        return unbackedNumbers(text, facts, List.of());
+    }
+
+    /**
+     * As {@link #unbackedNumbers(String, List)}, also accepting the years and
+     * days written in {@code context}: text the user's question already
+     * fixed (widget title, filter values, the interpretation), so a summary
+     * may say "in 2025" when the facts only carry month labels or none.
+     */
+    public static List<String> unbackedNumbers(String text, List<Fact> facts,
+                                               Collection<String> context) {
         if (text == null || text.isBlank()) {
             return List.of();
         }
         List<String> unbacked = new ArrayList<>();
         Set<Integer> labelYearsAndDays = labelYearsAndDays(facts);
+        if (context != null) {
+            for (String part : context) {
+                addYearsAndDays(part, labelYearsAndDays);
+            }
+        }
         Matcher matcher = NUMBER.matcher(text);
         while (matcher.find()) {
             if (gluedToAWord(text, matcher.start(), matcher.end())) {
@@ -79,6 +97,12 @@ public final class SummaryNumberCheck {
         return unbackedNumbers(text, facts).isEmpty();
     }
 
+    /** As {@link #allNumbersBacked(String, List)} with question context. */
+    public static boolean allNumbersBacked(String text, List<Fact> facts,
+                                           Collection<String> context) {
+        return unbackedNumbers(text, facts, context).isEmpty();
+    }
+
     /**
      * The fact expressed by the shift the text carries: an unscaled figure
      * compares against fact values as they are, a "k"/"thousand" figure
@@ -89,7 +113,8 @@ public final class SummaryNumberCheck {
                                     Set<Integer> labelYearsAndDays) {
         for (Fact fact : facts) {
             BigDecimal value = fact.value();
-            if (value != null && closeTo(number, value.movePointLeft(shift))) {
+            if (value != null && (closeTo(number, value.movePointLeft(shift))
+                    || roundsTo(number, value.movePointLeft(shift)))) {
                 return true;
             }
         }
@@ -122,6 +147,21 @@ public final class SummaryNumberCheck {
     }
 
     /** An exact year or day of month as it appears in one of the fact labels. */
+    /**
+     * True when {@code number} is the fact rounded half-up to the precision
+     * the summary wrote it with: "$1.5M" for 1,534,000 (1.534 at one
+     * decimal is 1.5), "12%" for 12.4. A zero never matches this way, so
+     * "0" cannot stand in for a small non-zero value.
+     */
+    private static boolean roundsTo(BigDecimal number, BigDecimal expressed) {
+        if (number.signum() == 0) {
+            return false;
+        }
+        int scale = Math.max(number.scale(), 0);
+        return expressed.abs().setScale(scale, RoundingMode.HALF_UP)
+                .compareTo(number.abs()) == 0;
+    }
+
     private static boolean equalsLabelNumber(BigDecimal number, Set<Integer> labelYearsAndDays) {
         BigDecimal whole = number.stripTrailingZeros();
         if (whole.scale() > 0) {
@@ -138,23 +178,27 @@ public final class SummaryNumberCheck {
     private static Set<Integer> labelYearsAndDays(List<Fact> facts) {
         Set<Integer> found = new LinkedHashSet<>();
         for (Fact fact : facts) {
-            String label = fact.label();
-            if (label == null) {
-                continue;
-            }
-            Matcher matcher = LABEL_DIGITS.matcher(label);
-            while (matcher.find()) {
-                try {
-                    int token = Integer.parseInt(matcher.group());
-                    if ((token >= 1000 && token <= 9999) || (token >= 1 && token <= 31)) {
-                        found.add(token);
-                    }
-                } catch (NumberFormatException tooLong) {
-                    // a digit group beyond an int is neither a year nor a day
-                }
-            }
+            addYearsAndDays(fact.label(), found);
         }
         return found;
+    }
+
+    /** Adds every year (1000-9999) and day (1-31) digit group of {@code text}. */
+    private static void addYearsAndDays(String text, Set<Integer> found) {
+        if (text == null) {
+            return;
+        }
+        Matcher matcher = LABEL_DIGITS.matcher(text);
+        while (matcher.find()) {
+            try {
+                int token = Integer.parseInt(matcher.group());
+                if ((token >= 1000 && token <= 9999) || (token >= 1 && token <= 31)) {
+                    found.add(token);
+                }
+            } catch (NumberFormatException tooLong) {
+                // a digit group beyond an int is neither a year nor a day
+            }
+        }
     }
 
     /**
