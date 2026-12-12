@@ -6,6 +6,11 @@ import java.util.Objects;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.example.dynamicmeta.graph.GraphRelationship;
+import com.example.dynamicmeta.graph.OverlayApplier;
+import com.example.dynamicmeta.graph.OverlayStore;
+import com.example.dynamicmeta.graph.SchemaGraph;
+import com.example.dynamicmeta.graph.SchemaGraphBuilder;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,10 +36,16 @@ public class DashboardGenerator {
      * failed answer (empty when it succeeded) and how many LLM turns were
      * used. {@code spec} is null when no valid spec was produced.
      */
-    public record DashboardResult(DashboardSpec spec, List<String> errors, int attempts) {
+    public record DashboardResult(DashboardSpec spec, List<String> errors,
+                                  int attempts, List<String> missingLinks) {
+
+        public DashboardResult(DashboardSpec spec, List<String> errors, int attempts) {
+            this(spec, errors, attempts, List.of());
+        }
 
         public DashboardResult {
             errors = errors == null ? List.of() : List.copyOf(errors);
+            missingLinks = missingLinks == null ? List.of() : List.copyOf(missingLinks);
         }
     }
 
@@ -49,14 +60,24 @@ public class DashboardGenerator {
     private final LlmChatClient client;
     private final DashboardPrompt prompt;
     private final DashboardSpecValidator validator;
+    private final SchemaGraphBuilder graphBuilder;
+    private final OverlayStore overlayStore;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /** Creates a generator over the given chat client, prompt and validator. */
     public DashboardGenerator(LlmChatClient client, DashboardPrompt prompt,
                               DashboardSpecValidator validator) {
+        this(client, prompt, validator, null, null);
+    }
+
+    public DashboardGenerator(LlmChatClient client, DashboardPrompt prompt,
+                              DashboardSpecValidator validator, SchemaGraphBuilder graphBuilder,
+                              OverlayStore overlayStore) {
         this.client = Objects.requireNonNull(client, "client");
         this.prompt = Objects.requireNonNull(prompt, "prompt");
         this.validator = Objects.requireNonNull(validator, "validator");
+        this.graphBuilder = graphBuilder;
+        this.overlayStore = overlayStore;
     }
 
     /**
@@ -92,7 +113,10 @@ public class DashboardGenerator {
         if (first.isValid()) {
             log.info("Dashboard generation succeeded: question length {}, attempts 1",
                     question.length());
-            return new DashboardResult(first.spec(), List.of(), 1);
+            return new DashboardResult(first.spec(), List.of(), 1, List.of());
+        }
+        if (first.onlyMissingLinks()) {
+            return failed(first, 1);
         }
         DashboardResult second = retry(messages, firstReply, first.errors(), question.length());
         log.info("Dashboard generation {}: question length {}, attempts {}",
@@ -136,9 +160,14 @@ public class DashboardGenerator {
         followUp.add(new LlmChatClient.Message("user", correctionRequest(firstErrors)));
         Attempt second = attempt(client.complete(followUp));
         if (second.isValid()) {
-            return new DashboardResult(second.spec(), List.of(), 2);
+            return new DashboardResult(second.spec(), List.of(), 2, List.of());
         }
-        return new DashboardResult(null, second.errors(), 2);
+        return failed(second, 2);
+    }
+
+    private DashboardResult failed(Attempt attempt, int attempts) {
+        return new DashboardResult(null, attempt.errors(), attempts,
+                attempt.missingLinks());
     }
 
     /** The user text of the correcting turn: every error, one per line. */
@@ -156,7 +185,7 @@ public class DashboardGenerator {
     private Attempt attempt(String reply) {
         String json = extractJsonObject(reply);
         if (json == null) {
-            return new Attempt(null, List.of("the reply contained no JSON object"));
+            return new Attempt(null, List.of("the reply contained no JSON object"), List.of());
         }
         DashboardSpec spec;
         try {
@@ -164,10 +193,11 @@ public class DashboardGenerator {
         }
         catch (JsonProcessingException e) {
             return new Attempt(null, List.of("the reply was not a valid dashboard spec: "
-                    + trimmed(e.getOriginalMessage())));
+                    + trimmed(e.getOriginalMessage())), List.of());
         }
-        List<String> errors = validator.validate(spec).errors();
-        return new Attempt(errors.isEmpty() ? spec : null, errors);
+        DashboardValidationResult validation = validator.validate(spec);
+        return new Attempt(validation.isValid() ? spec : null, validation.errors(),
+                validation.missingLinks());
     }
 
     /**
@@ -194,10 +224,46 @@ public class DashboardGenerator {
     }
 
     /** One answer's outcome: a spec only when it parsed and validated clean. */
-    private record Attempt(DashboardSpec spec, List<String> errors) {
+    private record Attempt(DashboardSpec spec, List<String> errors, List<String> missingLinks) {
+
+        Attempt {
+            errors = List.copyOf(errors);
+            missingLinks = List.copyOf(missingLinks);
+        }
 
         boolean isValid() {
             return spec != null;
         }
+
+        boolean onlyMissingLinks() {
+            return !missingLinks.isEmpty() && errors.size() == missingLinks.size();
+        }
     }
+
+    /** Proposed relationships that could satisfy the missing column links. */
+    public List<MissingLink> candidates(List<String> missingLinks) {
+        if (graphBuilder == null || overlayStore == null) {
+            return missingLinks.stream().map(id -> new MissingLink(id, label(id), List.of())).toList();
+        }
+        SchemaGraph graph = OverlayApplier.apply(graphBuilder.build(null),
+                overlayStore.overlay(), false);
+        return missingLinks.stream().map(id -> new MissingLink(id, label(id), graph.relationships()
+                .stream().filter(r -> GraphRelationship.PROPOSED.equals(r.status())
+                        && (r.from().equals(id) || r.to().equals(id)))
+                .sorted(java.util.Comparator.comparing(GraphRelationship::confidence,
+                        java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder())))
+                .limit(5).map(r -> new Candidate(r.id(), r.from().equals(id) ? r.to() : r.from(),
+                        r.status(), r.confidence())).toList())).toList();
+    }
+
+    private static String label(String id) {
+        int colon = id.indexOf(':');
+        return colon < 0 ? id : id.substring(colon + 1);
+    }
+
+    public record MissingLink(String column, String label, List<Candidate> candidates) {
+        public MissingLink { candidates = List.copyOf(candidates); }
+    }
+
+    public record Candidate(String id, String to, String status, Double confidence) { }
 }

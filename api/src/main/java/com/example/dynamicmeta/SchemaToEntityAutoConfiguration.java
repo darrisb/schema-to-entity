@@ -365,9 +365,12 @@ public class SchemaToEntityAutoConfiguration {
                 @ConditionalOnMissingBean
                 DashboardGenerator dashboardGenerator(LlmChatClient llmChatClient,
                         DashboardPrompt dashboardPrompt,
-                        DashboardSpecValidator dashboardSpecValidator) {
+                        DashboardSpecValidator dashboardSpecValidator,
+                        ObjectProvider<SchemaGraphBuilder> schemaGraphBuilder,
+                        ObjectProvider<OverlayStore> overlayStore) {
                     return new DashboardGenerator(llmChatClient, dashboardPrompt,
-                            dashboardSpecValidator);
+                            dashboardSpecValidator, schemaGraphBuilder.getIfAvailable(),
+                            overlayStore.getIfAvailable());
                 }
 
                 /**
