@@ -350,8 +350,7 @@ public final class DataQueryService {
         AggregateSpec spec = aggregateParameterParser.parse(model, parameters);
         List<ResolvedGroup> resolved = resolveRelatedGroups(source, model, spec);
         List<ResolvedFilter> filters = resolveRelatedFilters(source, model, spec);
-        if (resolved.stream().anyMatch(plan -> plan.hops().size() > 1)
-                || filters.stream().anyMatch(plan -> plan.hops().size() > 1)) {
+        if (filters.stream().anyMatch(plan -> plan.hops().size() > 1)) {
             throw new IllegalArgumentException("Link chains are not supported yet");
         }
         List<String> groups = spec.groupBy().stream()
@@ -480,16 +479,59 @@ public final class DataQueryService {
     }
 
     /**
-     * RG-004 step 2: the target value of every distinct non-null link value,
-     * keyed for lookup through {@link #matchKey} on the target key column.
-     * A date-bucketed group stores the first day of the bucket instead,
-     * computed by {@link DateBucketValue} because the bucket cannot run as
-     * SQL in the base database. The query runs on the target source's own
-     * builder and connection with the same bound-IN statement expansion
-     * uses, {@value #CROSS_SOURCE_LOOKUP_BATCH} values per statement.
+     * RG-004 step 2: resolves every distinct base link value through the
+     * complete relationship path. Each hop reads the current key and the
+     * next column from that hop's own source, then the resulting map is used
+     * as the input to the next lookup. This also handles paths that remain in
+     * the base source for one or more hops before crossing to another source.
+     * A date-bucketed group stores the first day of the bucket for the
+     * existing single-link path; chain buckets are rejected by the resolver.
      */
     private Map<Object, Object> targetValues(ResolvedGroup plan,
                                              List<Map<String, Object>> baseRows)
+            throws SQLException {
+        List<ResolvedHop> hops = plan.hops();
+        if (hops.size() <= 1) {
+            return targetValuesSingleLink(plan, baseRows);
+        }
+
+        ColumnModel firstKey = hops.getFirst().targetKey();
+        Map<Object, Object> current = new LinkedHashMap<>();
+        Set<Object> seenKeys = new LinkedHashSet<>();
+        for (Map<String, Object> row : baseRows) {
+            Object value = bindable(value(row, plan.group().column()), firstKey);
+            if (value != null && seenKeys.add(matchKey(value, firstKey))) {
+                current.put(matchKey(value, firstKey), value);
+            }
+        }
+
+        for (int i = 0; i < hops.size() && !current.isEmpty(); i++) {
+            ResolvedHop hop = hops.get(i);
+            ColumnModel nextColumn = i + 1 < hops.size()
+                    ? hops.get(i + 1).fromColumn() : plan.targetColumn();
+            List<Object> values = new ArrayList<>();
+            Set<Object> hopKeys = new LinkedHashSet<>();
+            for (Object value : current.values()) {
+                Object bindable = bindable(value, hop.targetKey());
+                if (bindable != null && hopKeys.add(matchKey(bindable, hop.targetKey()))) {
+                    values.add(bindable);
+                }
+            }
+            Map<Object, Object> lookupValues = lookupHop(hop, nextColumn, values);
+            Map<Object, Object> next = new LinkedHashMap<>();
+            for (Map.Entry<Object, Object> entry : current.entrySet()) {
+                Object keyValue = bindable(entry.getValue(), hop.targetKey());
+                next.put(entry.getKey(), keyValue == null ? null
+                        : lookupValues.get(matchKey(keyValue, hop.targetKey())));
+            }
+            current = next;
+        }
+        return current;
+    }
+
+    /** Keeps the established one-link lookup, including its optional bucket. */
+    private Map<Object, Object> targetValuesSingleLink(ResolvedGroup plan,
+                                                        List<Map<String, Object>> baseRows)
             throws SQLException {
         EntityModel target = plan.targetEntity();
         ColumnModel key = plan.targetKey();
@@ -503,12 +545,12 @@ public final class DataQueryService {
                 values.add(value);
             }
         }
-        Map<Object, Object> targets = new LinkedHashMap<>();
         if (values.isEmpty()) {
-            return targets;
+            return Map.of();
         }
         SourceSchema targetSchema = schemaCache.get(plan.targetSource());
         SelectBuilder targetBuilder = builder(targetSchema);
+        Map<Object, Object> targets = new LinkedHashMap<>();
         try (Connection connection = registry.get(plan.targetSource()).getConnection()) {
             for (int from = 0; from < values.size(); from += CROSS_SOURCE_LOOKUP_BATCH) {
                 List<Object> batch = values.subList(from,
@@ -522,6 +564,28 @@ public final class DataQueryService {
             }
         }
         return targets;
+    }
+
+    /** Reads one relationship hop, returning target-key -> next-column values. */
+    private Map<Object, Object> lookupHop(ResolvedHop hop, ColumnModel nextColumn,
+                                          List<Object> values) throws SQLException {
+        SourceSchema targetSchema = schemaCache.get(hop.targetSource());
+        SelectBuilder targetBuilder = builder(targetSchema);
+        Map<Object, Object> result = new LinkedHashMap<>();
+        try (Connection connection = registry.get(hop.targetSource()).getConnection()) {
+            for (int from = 0; from < values.size(); from += CROSS_SOURCE_LOOKUP_BATCH) {
+                List<Object> batch = values.subList(from,
+                        Math.min(from + CROSS_SOURCE_LOOKUP_BATCH, values.size()));
+                SqlStatement lookup = targetBuilder.selectIn(hop.targetEntity(),
+                        hop.targetKey().name(), batch);
+                for (Map<String, Object> match : executeRows(connection, lookup, batch.size())) {
+                    Object key = value(match, hop.targetKey().name());
+                    result.putIfAbsent(matchKey(key, hop.targetKey()),
+                            value(match, nextColumn.name()));
+                }
+            }
+        }
+        return result;
     }
 
     /**

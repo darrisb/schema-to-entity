@@ -110,6 +110,10 @@ public final class RelatedGroupResolver {
                 throw new IllegalArgumentException("Date bucket needs a date or timestamp"
                         + " column; '" + column.name() + "' is " + column.category());
             }
+            if (!link.sameSource() && link.hops().size() > 1) {
+                throw new IllegalArgumentException(
+                        "Date buckets are not supported across cross-source link chains");
+            }
         }
         return new ResolvedGroup(group, link.targetSource(), link.targetEntity(),
                 link.targetKey(), link.targetColumn(), link.sameSource(), link.hops());
