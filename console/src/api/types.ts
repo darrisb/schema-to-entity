@@ -198,6 +198,21 @@ export interface DashboardResult {
   attempts: number;
 }
 
+/** One proposed relationship returned when dashboard validation needs a link. */
+export interface MissingLinkCandidate {
+  id: string;
+  to: string;
+  status: string;
+  confidence: number | null;
+}
+
+/** A column whose relationship must be confirmed before generation can work. */
+export interface MissingLink {
+  column: string;
+  label: string;
+  candidates: MissingLinkCandidate[];
+}
+
 /**
  * One checked number a summary may mention (WidgetFacts.Fact): a machine
  * name like "sum_amount_highest", an optional point label ("Mar 2026") and

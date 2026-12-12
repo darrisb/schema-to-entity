@@ -14,13 +14,13 @@
  * showing them in its own inline error area.
  */
 
-import type { ConfirmDialogOptions } from "@visual-ui/components";
+import type { ConfirmDialogOptions, ToastTone } from "@visual-ui/components";
 
 /** Ask a yes/no question through a ui-dialog; resolves true when confirmed. */
 export type ConfirmDialog = (options: ConfirmDialogOptions) => Promise<boolean>;
 
 /** Toast a short success confirmation through the shared ui-toaster. */
-export type Notify = (message: string) => void;
+export type Notify = (message: string, tone?: ToastTone) => void;
 
 /** The two ways a screen talks back to the user after an action. */
 export interface ScreenFeedback {
@@ -32,9 +32,9 @@ export interface ScreenFeedback {
 export const screenFeedback: ScreenFeedback = {
   confirm: (options) =>
     import("@visual-ui/components").then((ui) => ui.confirmDialog(options)),
-  notify: (message) => {
+  notify: (message, tone = "success") => {
     void import("@visual-ui/components").then((ui) => {
-      ui.showToast(message, { tone: "success" });
+      ui.showToast(message, { tone });
     });
   },
 };
