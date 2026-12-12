@@ -144,6 +144,7 @@ class DashboardSpecValidatorQueryTests {
 
         assertThat(result.isValid()).isTrue();
         assertThat(result.errors()).isEmpty();
+        assertThat(result.missingLinks()).isEmpty();
     }
 
     @Test
@@ -350,6 +351,22 @@ class DashboardSpecValidatorQueryTests {
             assertThat(message).containsIgnoringCase("has no declared or confirmed"
                     + " relationship; confirm one on the Relationships screen first");
         });
+        assertThat(result.missingLinks()).containsExactly("orders:expenses.customer_id");
+    }
+
+    @Test
+    void relatedGroupMissingASecondHopReportsThatHop() {
+        DashboardSpec spec = new DashboardSpec("Gross sales", List.of(
+                relatedBarChart("orders:order_items", "order_id->status->region",
+                        "order_id_status_region", "sum:line_total", "sum_line_total")));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.errors()).singleElement().satisfies(message -> {
+            assertThat(message).containsIgnoringCase("has no declared or confirmed"
+                    + " relationship; confirm one on the Relationships screen first");
+        });
+        assertThat(result.missingLinks()).containsExactly("orders:orders.status");
     }
 
     @Test

@@ -138,9 +138,11 @@ public final class RelatedGroupResolver {
             } catch (IllegalArgumentException notLinked) {
                 String failed = i == 0 ? currentColumn
                         : currentEntity.name() + "." + currentColumn;
-                throw new IllegalArgumentException("'" + failed
+                String message = "'" + failed
                         + "' has no declared or confirmed relationship; confirm one on the"
-                        + " Relationships screen first", notLinked);
+                        + " Relationships screen first";
+                throw new MissingLinkException(currentSource, currentEntity.name(),
+                        currentColumn, message, notLinked);
             }
             EntityModel target = cache.get(expansion.targetSource())
                     .entity(expansion.targetEntity());
