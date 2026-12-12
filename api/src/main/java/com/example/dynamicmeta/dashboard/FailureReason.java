@@ -18,7 +18,8 @@ public final class FailureReason {
                 if (error == null) {
                     continue;
                 }
-                if (error.contains("unknown column")) {
+                error = error.toLowerCase(java.util.Locale.ROOT);
+                if (error.contains("unknown column") || error.contains("has no column")) {
                     return "The question needs a column this data does not have.";
                 }
                 if (error.contains("unknown entity")) {
@@ -27,10 +28,10 @@ public final class FailureReason {
                 if (error.contains("avg cannot be combined across databases; use sum and count")) {
                     return "Averages cannot be combined across two databases yet; try a total or a count.";
                 }
-                if (error.contains("Date buckets are not supported across cross-source link chains")) {
+                if (error.contains("date buckets are not supported across cross-source link chains")) {
                     return "Grouping by date across two databases is not supported yet.";
                 }
-                if (error.contains("A link chain may have at most 3 links")) {
+                if (error.contains("a link chain may have at most 3 links")) {
                     return "That needs more than 3 linked tables.";
                 }
             }

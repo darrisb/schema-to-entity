@@ -223,6 +223,9 @@ public class DashboardGenerator {
                 ? text.substring(0, MAX_REPLY_ERROR_LENGTH) + "…" : text;
     }
 
+    /** The wording every missing-link error carries (see RelatedGroupResolver). */
+    private static final String MISSING_LINK_MARKER = "has no declared or confirmed relationship";
+
     /** One answer's outcome: a spec only when it parsed and validated clean. */
     private record Attempt(DashboardSpec spec, List<String> errors, List<String> missingLinks) {
 
@@ -236,7 +239,10 @@ public class DashboardGenerator {
         }
 
         boolean onlyMissingLinks() {
-            return !missingLinks.isEmpty() && errors.size() == missingLinks.size();
+            // Two widgets may miss the same link (one id, two errors), so
+            // count the errors rather than the de-duplicated ids.
+            return !missingLinks.isEmpty() && errors.stream()
+                    .allMatch(error -> error.contains(MISSING_LINK_MARKER));
         }
     }
 

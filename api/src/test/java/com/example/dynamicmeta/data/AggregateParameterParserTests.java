@@ -173,7 +173,7 @@ class AggregateParameterParserTests {
 
     @Test
     void fourLinkGroupIsRejected() {
-        assertThatThrownBy(() -> parseRelated("order_id->customer_id->region->name"))
+        assertThatThrownBy(() -> parseRelated("order_id->customer_id->sales_rep_id->manager_id->name"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("A link chain may have at most 3 links");
     }
@@ -335,7 +335,7 @@ class AggregateParameterParserTests {
     @Test
     void fourLinkFilterIsRejected() {
         assertThatThrownBy(() -> parseFilter(EXPENSES,
-                "neq.order_id->customer_id->region->name", "West"))
+                "neq.order_id->customer_id->sales_rep_id->manager_id->name", "West"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("A link chain may have at most 3 links");
     }

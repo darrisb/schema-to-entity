@@ -595,7 +595,12 @@ public final class DataQueryService {
             List<ResolvedFilter> crossSource) {
         Map<String, List<ResolvedFilter>> links = new LinkedHashMap<>();
         for (ResolvedFilter filter : crossSource) {
-            links.computeIfAbsent(filter.filter().column().toLowerCase(java.util.Locale.ROOT),
+            // Filters share one key lookup only when they follow the same link
+            // path; a.b and a.c.d start from the same column but end on
+            // different tables, so they must not be combined.
+            String path = filter.filter().column() + "->"
+                    + String.join("->", filter.filter().via());
+            links.computeIfAbsent(path.toLowerCase(java.util.Locale.ROOT),
                     column -> new ArrayList<>()).add(filter);
         }
         return links;
