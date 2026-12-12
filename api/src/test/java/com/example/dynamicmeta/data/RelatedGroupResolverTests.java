@@ -51,14 +51,20 @@ class RelatedGroupResolverTests {
     /** The cross-source link target, in another database. */
     private static final EntityModel ORDERS = new EntityModel("orders", "table", List.of(
             new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("customer_id", "bigint", ColumnCategory.NUMBER, false),
             new ColumnModel("order_date", "timestamp", ColumnCategory.TIMESTAMP, false),
             new ColumnModel("total", "numeric(12,2)", ColumnCategory.NUMBER, true)),
+            List.of("id"));
+
+    private static final EntityModel CUSTOMERS = new EntityModel("customers", "table", List.of(
+            new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+            new ColumnModel("region", "varchar(40)", ColumnCategory.TEXT, true)),
             List.of("id"));
 
     private static final SourceSchema OPERATIONS = new SourceSchema("postgresql", null, "public",
             Map.of("expenses", EXPENSES, "departments", DEPARTMENTS));
     private static final SourceSchema SALES = new SourceSchema("mysql", null, "sales",
-            Map.of("orders", ORDERS));
+            Map.of("orders", ORDERS, "customers", CUSTOMERS));
 
     private final AggregateParameterParser parser =
             new AggregateParameterParser(new QueryParameterParser(20, 200));
@@ -78,6 +84,9 @@ class RelatedGroupResolverTests {
         when(expander.resolve("operations", "expenses", "order_id"))
                 .thenReturn(new RelationshipExpander.Expansion(
                         "order_id", "sales", "orders", "id"));
+        when(expander.resolve("sales", "orders", "customer_id"))
+                .thenReturn(new RelationshipExpander.Expansion(
+                        "customer_id", "sales", "customers", "id"));
     }
 
     @Test
@@ -93,6 +102,7 @@ class RelatedGroupResolverTests {
             assertThat(group.targetKey().name()).isEqualTo("id");
             assertThat(group.targetColumn().name()).isEqualTo("name");
             assertThat(group.group().outputName()).isEqualTo("department_id_name");
+            assertThat(group.hops()).hasSize(1);
         });
     }
 
@@ -119,6 +129,61 @@ class RelatedGroupResolverTests {
             assertThat(group.targetKey().name()).isEqualTo("id");
             assertThat(group.targetColumn().name()).isEqualTo("total");
             assertThat(group.group().outputName()).isEqualTo("order_id_total");
+            assertThat(group.hops()).hasSize(1);
+        });
+    }
+
+    @Test
+    void twoLinkSameSourceChainResolvesEveryHopAndFinalColumn() {
+        EntityModel regions = new EntityModel("regions", "table", List.of(
+                new ColumnModel("id", "bigint", ColumnCategory.NUMBER, false),
+                new ColumnModel("name", "varchar(40)", ColumnCategory.TEXT, true)),
+                List.of("id"));
+        SourceSchema source = new SourceSchema("postgresql", null, "public",
+                Map.of("expenses", EXPENSES, "departments", DEPARTMENTS, "regions", regions));
+        when(cache.get("operations")).thenReturn(source);
+        when(expander.resolve("operations", "departments", "id"))
+                .thenReturn(new RelationshipExpander.Expansion(
+                        "id", "operations", "regions", "id"));
+
+        List<ResolvedGroup> plan = resolver().resolve("operations", EXPENSES,
+                spec("department_id->id->name"));
+
+        assertThat(plan).singleElement().satisfies(group -> {
+            assertThat(group.sameSource()).isTrue();
+            assertThat(group.targetEntity().name()).isEqualTo("regions");
+            assertThat(group.targetKey().name()).isEqualTo("id");
+            assertThat(group.targetColumn().name()).isEqualTo("name");
+            assertThat(group.hops()).extracting(ResolvedHop::fromColumn)
+                    .extracting(ColumnModel::name).containsExactly("department_id", "id");
+        });
+    }
+
+    @Test
+    void secondUnconfirmedHopNamesItsTableAndColumn() {
+        when(expander.resolve("sales", "orders", "customer_id"))
+                .thenThrow(new IllegalArgumentException("No usable relationship"));
+
+        assertThatThrownBy(() -> resolver().resolve("operations", EXPENSES,
+                spec("order_id->customer_id->region")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("'orders.customer_id' has no declared or confirmed relationship; "
+                        + "confirm one on the Relationships screen first");
+    }
+
+    @Test
+    void chainIsCrossSourceWhenAnyHopLeavesTheBaseSource() {
+        when(expander.resolve("operations", "departments", "id"))
+                .thenReturn(new RelationshipExpander.Expansion(
+                        "id", "sales", "orders", "id"));
+
+        List<ResolvedGroup> plan = resolver().resolve("operations", EXPENSES,
+                spec("department_id->id->total"));
+
+        assertThat(plan).singleElement().satisfies(group -> {
+            assertThat(group.sameSource()).isFalse();
+            assertThat(group.hops()).hasSize(2);
+            assertThat(group.hops().get(1).targetSource()).isEqualTo("sales");
         });
     }
 

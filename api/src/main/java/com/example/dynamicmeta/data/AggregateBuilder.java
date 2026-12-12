@@ -186,6 +186,10 @@ public final class AggregateBuilder {
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(resolved, "resolved");
         Objects.requireNonNull(filters, "filters");
+        if (resolved.stream().anyMatch(plan -> plan.hops().size() > 1)
+                || filters.stream().anyMatch(plan -> plan.hops().size() > 1)) {
+            throw new IllegalArgumentException("Link chains are not supported yet");
+        }
         if (!spec.relatedFilters().isEmpty() && filters.isEmpty()
                 && spec.internalInFilters().isEmpty()) {
             // RF-001 parses related filters; only a caller that hands the

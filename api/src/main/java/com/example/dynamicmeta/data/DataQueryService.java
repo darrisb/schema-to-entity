@@ -350,6 +350,10 @@ public final class DataQueryService {
         AggregateSpec spec = aggregateParameterParser.parse(model, parameters);
         List<ResolvedGroup> resolved = resolveRelatedGroups(source, model, spec);
         List<ResolvedFilter> filters = resolveRelatedFilters(source, model, spec);
+        if (resolved.stream().anyMatch(plan -> plan.hops().size() > 1)
+                || filters.stream().anyMatch(plan -> plan.hops().size() > 1)) {
+            throw new IllegalArgumentException("Link chains are not supported yet");
+        }
         List<String> groups = spec.groupBy().stream()
                 .map(AggregateSpec.Group::outputName).toList();
         List<ResolvedFilter> joined = filters.stream()

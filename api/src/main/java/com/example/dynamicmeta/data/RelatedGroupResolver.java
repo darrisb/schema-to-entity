@@ -55,9 +55,8 @@ public final class RelatedGroupResolver {
         List<ResolvedGroup> resolved = new ArrayList<>(spec.groupBy().size());
         boolean crossSource = false;
         for (AggregateSpec.Group group : spec.groupBy()) {
-            rejectChains(group.via());
             if (group.relatedColumn() == null) {
-                resolved.add(new ResolvedGroup(group, null, null, null, null, false));
+                resolved.add(ResolvedGroup.plain(group));
                 continue;
             }
             ResolvedGroup plan = resolveOne(source, base, group);
@@ -88,26 +87,22 @@ public final class RelatedGroupResolver {
 
         List<ResolvedFilter> resolved = new ArrayList<>(spec.relatedFilters().size());
         for (AggregateSpec.RelatedFilter filter : spec.relatedFilters()) {
-            rejectChains(filter.via());
-            ResolvedLink link = resolveLink(source, base, filter.column(),
+            ResolvedLink link = resolveLink(source, base, filter.column(), filter.via(),
                     filter.relatedColumn());
             Object value = QueryParameterParser.convertFilterValue(link.targetColumn(),
                     filter.operator(), filter.rawValue(),
-                    filter.column() + "->" + link.targetColumn().name());
+                    filter.column() + "->" + String.join("->", filter.via())
+                            + (filter.via().isEmpty() ? "" : "->")
+                            + link.targetColumn().name());
             resolved.add(new ResolvedFilter(filter, link.targetSource(), link.targetEntity(),
-                    link.targetKey(), link.targetColumn(), link.sameSource(), value));
+                    link.targetKey(), link.targetColumn(), link.sameSource(), value, link.hops()));
         }
         return List.copyOf(resolved);
     }
 
-    private static void rejectChains(List<String> via) {
-        if (!via.isEmpty()) {
-            throw new IllegalArgumentException("Link chains are not supported yet");
-        }
-    }
-
     private ResolvedGroup resolveOne(String source, EntityModel base, AggregateSpec.Group group) {
-        ResolvedLink link = resolveLink(source, base, group.column(), group.relatedColumn());
+        ResolvedLink link = resolveLink(source, base, group.column(), group.via(),
+                group.relatedColumn());
         if (group.bucket() != null) {
             ColumnModel column = link.targetColumn();
             if (column.category() != ColumnCategory.DATE
@@ -117,7 +112,7 @@ public final class RelatedGroupResolver {
             }
         }
         return new ResolvedGroup(group, link.targetSource(), link.targetEntity(),
-                link.targetKey(), link.targetColumn(), link.sameSource());
+                link.targetKey(), link.targetColumn(), link.sameSource(), link.hops());
     }
 
     /**
@@ -126,27 +121,43 @@ public final class RelatedGroupResolver {
      * column and the requested one must exist in the target's cached schema.
      */
     private ResolvedLink resolveLink(String source, EntityModel base, String column,
-                                     String relatedColumn) {
-        RelationshipExpander.Expansion expansion;
-        try {
-            expansion = expander.resolve(source, base.name(), column);
-        } catch (IllegalArgumentException notLinked) {
-            throw new IllegalArgumentException("'" + column
-                    + "' has no declared or confirmed relationship; confirm one on the"
-                    + " Relationships screen first", notLinked);
+                                     List<String> via, String relatedColumn) {
+        List<ResolvedHop> hops = new ArrayList<>();
+        String currentSource = source;
+        EntityModel currentEntity = base;
+        String currentColumn = column;
+        boolean sameSource = true;
+        for (int i = 0; i <= via.size(); i++) {
+            RelationshipExpander.Expansion expansion;
+            try {
+                expansion = expander.resolve(currentSource, currentEntity.name(), currentColumn);
+            } catch (IllegalArgumentException notLinked) {
+                String failed = i == 0 ? currentColumn
+                        : currentEntity.name() + "." + currentColumn;
+                throw new IllegalArgumentException("'" + failed
+                        + "' has no declared or confirmed relationship; confirm one on the"
+                        + " Relationships screen first", notLinked);
+            }
+            EntityModel target = cache.get(expansion.targetSource())
+                    .entity(expansion.targetEntity());
+            ColumnModel from = requireColumn(currentEntity, currentColumn);
+            ColumnModel key = requireColumn(target, expansion.targetColumn());
+            hops.add(new ResolvedHop(currentSource, currentEntity, from,
+                    expansion.targetSource(), target, key));
+            sameSource &= expansion.targetSource().equalsIgnoreCase(source);
+            currentSource = expansion.targetSource();
+            currentEntity = target;
+            currentColumn = i < via.size() ? via.get(i) : relatedColumn;
         }
-        EntityModel target = cache.get(expansion.targetSource())
-                .entity(expansion.targetEntity());
-        ColumnModel key = requireColumn(target, expansion.targetColumn());
-        ColumnModel linked = requireColumn(target, relatedColumn);
-        boolean sameSource = expansion.targetSource().equalsIgnoreCase(source);
-        return new ResolvedLink(expansion.targetSource(), target, key, linked, sameSource);
+        ColumnModel linked = requireColumn(currentEntity, relatedColumn);
+        return new ResolvedLink(currentSource, currentEntity, hops.getLast().targetKey(),
+                linked, sameSource, List.copyOf(hops));
     }
 
     /** Where one {@code fk_column->target_column} key lands: link, models, flag. */
     private record ResolvedLink(String targetSource, EntityModel targetEntity,
                                 ColumnModel targetKey, ColumnModel targetColumn,
-                                boolean sameSource) {
+                                boolean sameSource, List<ResolvedHop> hops) {
     }
 
     /** Resolves a column of the target entity to its discovered spelling. */
