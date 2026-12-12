@@ -323,6 +323,20 @@ class DashboardSpecValidatorQueryTests {
     }
 
     @Test
+    void relatedGroupChainRecognizesItsOutputName() {
+        DashboardSpec spec = new DashboardSpec("Gross sales", List.of(
+                new DashboardWidget("w1", DashboardWidget.TYPE_BAR_CHART, "By region",
+                        "orders:order_items", List.of("order_id->customer_id->region"),
+                        List.of("sum:line_total"), Map.of(), List.of(), null, null,
+                        "order_id_customer_id_region", List.of("sum_line_total"), null)));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
     void relatedGroupOverAProposedLinkIsRejectedWithTheResolverMessage() {
         DashboardSpec spec = new DashboardSpec("Spend", List.of(
                 relatedBarChart("orders:expenses", "customer_id->name",
@@ -411,6 +425,18 @@ class DashboardSpecValidatorQueryTests {
         DashboardSpec spec = new DashboardSpec("Spend", List.of(filtered(
                 kpi("orders:expenses", "sum:amount", "sum_amount"),
                 Map.of("neq.department_id->name", "tools"))));
+
+        DashboardValidationResult result = validator.validate(spec);
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.errors()).isEmpty();
+    }
+
+    @Test
+    void relatedFilterChainIsAccepted() {
+        DashboardSpec spec = new DashboardSpec("Gross sales", List.of(filtered(
+                kpi("orders:order_items", "sum:line_total", "sum_line_total"),
+                Map.of("eq.order_id->customer_id->region", "West"))));
 
         DashboardValidationResult result = validator.validate(spec);
 
@@ -587,6 +613,14 @@ class DashboardSpecValidatorQueryTests {
             statement.execute("insert into expenses values "
                     + "(1, 1, 1, 10.00, date '2026-01-05'),"
                     + "(2, 2, 2, 5.50, date '2026-02-10')");
+            statement.execute("create table customers (id bigint primary key, "
+                    + "region varchar(20))");
+            statement.execute("create table orders (id bigint primary key, "
+                    + "customer_id bigint references customers(id), "
+                    + "status varchar(20), order_date date)");
+            statement.execute("create table order_items (id bigint primary key, "
+                    + "order_id bigint references orders(id), "
+                    + "line_total numeric(10,2))");
         }
         JdbcDataSource crm = new JdbcDataSource();
         crm.setURL(CRM_URL);

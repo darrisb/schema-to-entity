@@ -57,12 +57,13 @@ public final class DashboardSpecValidator {
     /**
      * Filter keys must carry an operator prefix, so a spec can never slip a
      * reserved parameter such as limit, group or fields in through filters.
-     * A key may also name a column of a linked table,
-     * {@code operator.fk_column->target_column}: exactly one arrow, with
-     * neither part carrying a dot or whitespace.
+     * A key may also name a column reached through a link chain,
+     * {@code operator.fk_column->intermediate_column->target_column}, with
+     * up to two arrows and no part carrying a dot or whitespace.
      */
     private static final Pattern FILTER_KEY_PATTERN =
-            Pattern.compile("(eq|neq|gt|gte|lt|lte|contains|isnull)\\.[^.\\s>]+(->[^.\\s>]+)?");
+            Pattern.compile("(eq|neq|gt|gte|lt|lte|contains|isnull)\\.[^.\\s>]+"
+                    + "(?:->[^.\\s>]+){0,2}");
     private static final int MAX_METRIC_OUTPUTS = 5;
     private static final int MAX_FIELDS = 12;
     private static final int MAX_LIMIT = 100;
