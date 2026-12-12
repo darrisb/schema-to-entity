@@ -150,6 +150,35 @@ class AggregateParameterParserTests {
     }
 
     @Test
+    void relatedGroupChainCarriesIntermediateColumns() {
+        AggregateSpec.Group group = parseRelated("order_id->customer_id->region")
+                .groupBy().getFirst();
+
+        assertThat(group.column()).isEqualTo("order_id");
+        assertThat(group.via()).containsExactly("customer_id");
+        assertThat(group.relatedColumn()).isEqualTo("region");
+        assertThat(group.outputName()).isEqualTo("order_id_customer_id_region");
+    }
+
+    @Test
+    void relatedGroupChainKeepsBucketOnFinalColumn() {
+        AggregateSpec.Group group = parseRelated("order_id->customer_id->signup_date:month")
+                .groupBy().getFirst();
+
+        assertThat(group.via()).containsExactly("customer_id");
+        assertThat(group.relatedColumn()).isEqualTo("signup_date");
+        assertThat(group.bucket()).isEqualTo(DateBucket.MONTH);
+        assertThat(group.outputName()).isEqualTo("order_id_customer_id_signup_date_month");
+    }
+
+    @Test
+    void fourLinkGroupIsRejected() {
+        assertThatThrownBy(() -> parseRelated("order_id->customer_id->region->name"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A link chain may have at most 3 links");
+    }
+
+    @Test
     void relatedGroupResolvesTheBaseColumnCaseInsensitively() {
         AggregateSpec spec = parseRelated("DEPARTMENT_ID->Name");
 
@@ -169,9 +198,10 @@ class AggregateParameterParserTests {
 
     @Test
     void doubleArrowAndEmptyPartsAreRejected() {
-        assertThatThrownBy(() -> parseRelated("a->b->c"))
+        assertThat(parseRelated("order_id->customer_id->region").groupBy()).hasSize(1);
+        assertThatThrownBy(() -> parseRelated("order_id->->region"))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Invalid group 'a->b->c'");
+                .hasMessageContaining("Invalid group 'order_id->->region'");
         assertThatThrownBy(() -> parseRelated("department_id->"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Invalid group 'department_id->'");
@@ -293,6 +323,24 @@ class AggregateParameterParserTests {
     }
 
     @Test
+    void relatedFilterChainCarriesIntermediateColumns() {
+        AggregateSpec.RelatedFilter filter = parseFilter(EXPENSES,
+                "neq.order_id->customer_id->region", "West").relatedFilters().getFirst();
+
+        assertThat(filter.column()).isEqualTo("order_id");
+        assertThat(filter.via()).containsExactly("customer_id");
+        assertThat(filter.relatedColumn()).isEqualTo("region");
+    }
+
+    @Test
+    void fourLinkFilterIsRejected() {
+        assertThatThrownBy(() -> parseFilter(EXPENSES,
+                "neq.order_id->customer_id->region->name", "West"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A link chain may have at most 3 links");
+    }
+
+    @Test
     void relatedFilterResolvesTheBaseColumnAndKeepsTheTargetAsWritten() {
         AggregateSpec spec = parser.parse(EXPENSES, Map.of(
                 "metric", List.of("count"),
@@ -338,9 +386,11 @@ class AggregateParameterParserTests {
 
     @Test
     void doubleArrowAndEmptyOrPaddedNamesAreRejected() {
-        assertThatThrownBy(() -> parseFilter(EXPENSES, "eq.a->b->c", "1"))
+        assertThat(parseFilter(EXPENSES, "eq.order_id->customer_id->region", "West")
+                .relatedFilters()).hasSize(1);
+        assertThatThrownBy(() -> parseFilter(EXPENSES, "eq.order_id->->region", "1"))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("at most one '->' is allowed");
+                .hasMessageContaining("Invalid related filter 'eq.order_id->->region'");
         assertThatThrownBy(() -> parseFilter(EXPENSES, "eq.order_id->", "1"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Invalid related filter 'eq.order_id->'");

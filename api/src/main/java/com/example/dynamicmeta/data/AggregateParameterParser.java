@@ -103,21 +103,18 @@ public final class AggregateParameterParser {
         if (!FILTER_OPERATORS.contains(operator)) {
             throw new IllegalArgumentException("Unknown filter operator '" + operator + "'");
         }
-        // A known operator never contains an arrow, so the first arrow is the
-        // one that splits the link column from the target column.
-        int arrow = key.indexOf(RELATION_ARROW, dot + 1);
-        if (key.indexOf(RELATION_ARROW, arrow + RELATION_ARROW.length()) >= 0) {
-            throw new IllegalArgumentException("Invalid related filter '" + key
-                    + "': at most one '->' is allowed");
+        String path = key.substring(dot + 1);
+        String[] parts = path.split(RELATION_ARROW, -1);
+        if (parts.length > 3) {
+            throw new IllegalArgumentException("A link chain may have at most 3 links");
         }
-        String column = key.substring(dot + 1, arrow);
-        String relatedColumn = key.substring(arrow + RELATION_ARROW.length());
-        if (column.isEmpty() || hasWhitespace(column) || relatedColumn.isEmpty()
-                || hasWhitespace(relatedColumn)) {
+        if (parts.length < 2 || List.of(parts).stream().anyMatch(part -> part.isEmpty()
+                || hasWhitespace(part) || part.indexOf(':') >= 0)) {
             throw new IllegalArgumentException("Invalid related filter '" + key + "'");
         }
-        return new AggregateSpec.RelatedFilter(operator, resolveColumn(entity, column).name(),
-                relatedColumn, singleValue(key, values));
+        List<String> via = parts.length == 2 ? List.of() : List.of(parts).subList(1, parts.length - 1);
+        return new AggregateSpec.RelatedFilter(operator, resolveColumn(entity, parts[0]).name(),
+                via, parts[parts.length - 1], singleValue(key, values));
     }
 
     /** Filters the normal parser accepted, across all its kinds. */
@@ -151,11 +148,10 @@ public final class AggregateParameterParser {
      * entity.
      */
     private static AggregateSpec.Group parseGroup(EntityModel entity, String token) {
-        int arrow = token.indexOf(RELATION_ARROW);
-        if (arrow < 0) {
+        if (!token.contains(RELATION_ARROW)) {
             return parsePlainGroup(entity, token);
         }
-        return parseRelatedGroup(entity, token, arrow);
+        return parseRelatedGroup(entity, token);
     }
 
     /** A group over the entity's own column, optionally date-bucketed. */
@@ -185,25 +181,26 @@ public final class AggregateParameterParser {
      * the bucket applies to the related column. Names with whitespace or
      * empty parts are rejected.
      */
-    private static AggregateSpec.Group parseRelatedGroup(EntityModel entity, String token,
-                                                         int arrow) {
-        if (token.indexOf(RELATION_ARROW, arrow + RELATION_ARROW.length()) >= 0) {
-            throw new IllegalArgumentException("Invalid group '" + token
-                    + "': at most one '->' is allowed");
+    private static AggregateSpec.Group parseRelatedGroup(EntityModel entity, String token) {
+        String[] parts = token.split(RELATION_ARROW, -1);
+        if (parts.length > 3) {
+            throw new IllegalArgumentException("A link chain may have at most 3 links");
         }
-        String column = token.substring(0, arrow);
-        String rest = token.substring(arrow + RELATION_ARROW.length());
-        int colon = rest.indexOf(':');
-        String relatedColumn = colon < 0 ? rest : rest.substring(0, colon);
-        String bucket = colon < 0 ? null : rest.substring(colon + 1);
-        if (column.isEmpty() || hasWhitespace(column) || column.indexOf(':') >= 0
-                || relatedColumn.isEmpty() || hasWhitespace(relatedColumn)
-                || (bucket != null && bucket.isBlank())) {
+        String last = parts[parts.length - 1];
+        int colon = last.indexOf(':');
+        String relatedColumn = colon < 0 ? last : last.substring(0, colon);
+        String bucket = colon < 0 ? null : last.substring(colon + 1);
+        if (List.of(parts).stream().anyMatch(part -> part.isEmpty() || hasWhitespace(part))
+                || (bucket != null && bucket.isBlank())
+                || List.of(parts).subList(0, parts.length - 1).stream()
+                        .anyMatch(part -> part.indexOf(':') >= 0)
+                || relatedColumn.isEmpty() || hasWhitespace(relatedColumn)) {
             throw new IllegalArgumentException("Invalid group '" + token + "'");
         }
         DateBucket dateBucket = bucket == null ? null : DateBucket.parse(bucket);
-        return new AggregateSpec.Group(resolveColumn(entity, column).name(),
-                relatedColumn, dateBucket);
+        List<String> via = parts.length == 2 ? List.of() : List.of(parts).subList(1, parts.length - 1);
+        return new AggregateSpec.Group(resolveColumn(entity, parts[0]).name(),
+                via, relatedColumn, dateBucket);
     }
 
     private static boolean hasWhitespace(String value) {

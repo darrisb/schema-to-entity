@@ -55,6 +55,7 @@ public final class RelatedGroupResolver {
         List<ResolvedGroup> resolved = new ArrayList<>(spec.groupBy().size());
         boolean crossSource = false;
         for (AggregateSpec.Group group : spec.groupBy()) {
+            rejectChains(group.via());
             if (group.relatedColumn() == null) {
                 resolved.add(new ResolvedGroup(group, null, null, null, null, false));
                 continue;
@@ -87,6 +88,7 @@ public final class RelatedGroupResolver {
 
         List<ResolvedFilter> resolved = new ArrayList<>(spec.relatedFilters().size());
         for (AggregateSpec.RelatedFilter filter : spec.relatedFilters()) {
+            rejectChains(filter.via());
             ResolvedLink link = resolveLink(source, base, filter.column(),
                     filter.relatedColumn());
             Object value = QueryParameterParser.convertFilterValue(link.targetColumn(),
@@ -96,6 +98,12 @@ public final class RelatedGroupResolver {
                     link.targetKey(), link.targetColumn(), link.sameSource(), value));
         }
         return List.copyOf(resolved);
+    }
+
+    private static void rejectChains(List<String> via) {
+        if (!via.isEmpty()) {
+            throw new IllegalArgumentException("Link chains are not supported yet");
+        }
     }
 
     private ResolvedGroup resolveOne(String source, EntityModel base, AggregateSpec.Group group) {
