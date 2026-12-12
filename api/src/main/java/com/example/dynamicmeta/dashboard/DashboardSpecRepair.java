@@ -18,6 +18,8 @@ import java.util.regex.Pattern;
  *   <li>A kpi or chart widget that also lists {@code fields} has them
  *   dropped: aggregate queries never take fields, so they can only cause an
  *   error, never change the numbers.</li>
+ *   <li>A kpi without groups that sets {@code x} has it dropped: a total has
+ *   no category axis.</li>
  * </ul>
  * Everything else, including every column, entity and filter, still goes
  * through the validator unchanged; the repair never adds anything.
@@ -61,12 +63,20 @@ public final class DashboardSpecRepair {
             fields = List.of();
             changed = true;
         }
+        String x = widget.x();
+        if (DashboardWidget.TYPE_KPI.equals(widget.type()) && widget.groupBy().isEmpty()
+                && x != null) {
+            // A kpi total has no category axis; an x there (often the metric's
+            // own name) can only fail validation, never change the number.
+            x = null;
+            changed = true;
+        }
         if (!changed) {
             return widget;
         }
         return new DashboardWidget(widget.id(), widget.type(), widget.title(),
                 widget.description(), widget.entity(), widget.groupBy(), metrics,
-                widget.filters(), fields, widget.sort(), widget.limit(), widget.x(), widget.y(),
+                widget.filters(), fields, widget.sort(), widget.limit(), x, widget.y(),
                 widget.format());
     }
 

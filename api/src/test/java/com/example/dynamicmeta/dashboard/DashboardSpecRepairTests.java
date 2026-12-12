@@ -40,6 +40,19 @@ class DashboardSpecRepairTests {
     }
 
     @Test
+    void kpiWithoutGroupsLosesItsX() {
+        DashboardWidget kpi = new DashboardWidget("w1", DashboardWidget.TYPE_KPI, "Total",
+                "entity:table", List.of(), List.of("sum:total"), Map.of(), List.of(), null,
+                null, "sum_total", List.of("sum_total"), null);
+
+        DashboardWidget repaired = DashboardSpecRepair.repair(
+                new DashboardSpec("T", List.of(kpi))).widgets().get(0);
+
+        assertThat(repaired.x()).isNull();
+        assertThat(repaired.y()).containsExactly("sum_total");
+    }
+
+    @Test
     void cleanSpecIsReturnedUnchanged() {
         DashboardSpec spec = new DashboardSpec("T", List.of(
                 widget("w1", DashboardWidget.TYPE_BAR_CHART, List.of("sum:total"), List.of())));
